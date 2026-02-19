@@ -1,0 +1,29 @@
+% Example data file for the scheduling model
+
+makespan = 221506;
+
+% 2 data items
+nb_data = 2;
+
+% Data sizes in MB
+data_sizes = [40960, 2048];
+
+% Starting times for each data
+starting_times = [40, 41];
+
+% Number of works per data item
+nb_works = [4, 8];
+
+% Tasks duration 
+work_duration = [10, 10];
+
+
+% 2 nodes
+nb_nodes = 2;
+
+% Node bandwidths (MB/s)
+bandwidths = [91, 89];
+
+% Node CPU speeds (units/s)
+cpus = [3.983011088134759, 2.1360218093039602];
+

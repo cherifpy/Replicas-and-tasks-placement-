@@ -1,0 +1,30 @@
+% Example data file for the scheduling model
+
+% 3 nodes, 2 data items
+nb_nodes = 3;
+nb_data = 2;
+
+% Data sizes in MB
+data_sizes = [100, 150];
+
+% Number of works per data item
+nb_works = [2, 3];
+
+% Work amounts (flattened)
+% Data 1 has 2 works: [50, 30]
+% Data 2 has 3 works: [40, 60, 20]
+total_works = 5;
+works_flat = [50, 30, 40, 60, 20];
+works_offset = [1, 3]; % Data 1 starts at index 1, Data 2 at index 3
+
+% Node bandwidths (MB/s)
+bandwidths = [10, 15, 20];
+
+% Node CPU speeds (units/s)
+cpus = [1.0, 1.5, 2.0];
+
+% Starting times for each data
+starting_times = [0, 0];
+
+% Upper bound on makespan
+makespan = 1000;
