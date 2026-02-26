@@ -241,20 +241,21 @@ public class Main {
         //{10,50,100},{5,10,100},{20,50,100},{20,100,100},{50,100,100},
         //{10,50,10},{5,10,10},{20,50,10},{20,100,10},{50,100,10}
         int[][] combi = {
-                {5,10,100},
-                {50,100,100},
-                {20,100,100},
-                {20,50,100},
-                {10,50,100},
-                {5,10,100},
-
+                {20,100,10},
+                //{100,100,100},
+                //{5,10,100},
+                //{50,100,100},
+                //{20,100,100},
+                //{20,50,100},
+                //{10,50,100},
+                //{5,10,100},
         };
 
         for(int t=0; t < 1; t++){
 
             nb_j = combi[t][0];
             nb_n = combi[t][1];
-            lambda_ = Integer.parseInt(args[0]);
+            lambda_ = combi[t][2]; //Integer.parseInt(args[0]);
             String instance = "inst1-"+nb_j+"j-"+nb_n+"Nodes";//args[0];//
 
 
@@ -347,8 +348,8 @@ public class Main {
                         null, 0, true
                 );
 
-                String basePath = "/Users/cherif/Documents/Traveaux/Flowtime 2/results-"+lambda_+ File.separator + instance;
-
+                //String basePath = "/Users/cherif/Documents/Traveaux/Flowtime 2/results-"+lambda_+ File.separator + instance;
+                String basePath = "/csimohammed/javaCSP/Flowtime 2/results-"+lambda_+ File.separator + instance;
                 // ---- Pure Java JSON saving ----
                 //String worksJson = toJsonArray(result.worksExec);
                 //String transfersJson = toJsonArray(result.transfers);

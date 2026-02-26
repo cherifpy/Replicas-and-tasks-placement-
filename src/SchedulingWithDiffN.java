@@ -155,7 +155,7 @@ public class SchedulingWithDiffN {
         makespanLong *= 2;
 
 
-        int makespan = 10_000;//(int) Math.min(makespanLong, Integer.MAX_VALUE);
+        int makespan = 40_000;//(int) Math.min(makespanLong, Integer.MAX_VALUE);
 
         System.out.println("Computed makespan upper bound: " + makespan);
         // print inputs (summary)
@@ -183,7 +183,7 @@ public class SchedulingWithDiffN {
         Model model = new Model("Bag of Tasks Scheduling (Java)", Settings.dev().setLCG(false).setWarnUser(true));
         //Settings.dev()
         //        .setLCG(false)
-        //        .setWarnUser(true));
+        //        .setWarnUser(true);
         // Arrays for transfer tasks and heights
         Task[][] transferTasks = new Task[nb_nodes][nb_data];
         BoolVar[][] transferHeights = new BoolVar[nb_nodes][nb_data];
@@ -191,7 +191,6 @@ public class SchedulingWithDiffN {
         // Create transfer tasks: one per (node, data)
         for (int j = 0; j < nb_nodes; j++) {
             for (int i = 0; i < nb_data; i++) {
-
                 IntVar s = model.intVar("start_transfer_d" + i + "_n" + j, starting_times[i], makespan, true);
                 int d = (int) Math.ceil((double) data_sizes[i] / (double) bandwidths[j]);
                 IntVar durationVar = model.intVar(d);
@@ -374,8 +373,8 @@ public class SchedulingWithDiffN {
         // ----- OBJECTIVE Make span-----
         //makespan var and ensure it's >= all end
         boolean makespan_obj = false;
-        final IntVar[] objectives = new IntVar[2];
-        if (makespan_obj) {
+        final IntVar[] objectives = new IntVar[3];
+        //if (makespan_obj) {
             /*IntVar makespanVar = model.intVar("makespan", 0, makespan);
 
             // collect all work ends
@@ -392,24 +391,31 @@ public class SchedulingWithDiffN {
             //model.max(makespanVar, endsArr).post();// -- post max constraint between makespanVar and all ends
             // minimize makespan
             model.setObjective(false, makespanVar); // false => MINIMIZE (see Choco API)*/
-        } else {
-            IntVar[] all_flow_time = new IntVar[nb_data];
-            for (int i = 0; i < nb_data; i++) {
-                IntVar end_time = model.intVar(0, makespan);
-                model.max(end_time, jobEnds[i]).post();
-                //IntVar flow = model.intVar(0, makespan);
-                //model.arithm(end_time, "-", flow, "=", starting_times[i]).post();
-                IntVar flow = model.intView(1, end_time, -starting_times[i]);
-                all_flow_time[i] = flow;
-            }
-            IntVar maxFlowTime = model.intVar("max_flow_time", 0, 999_999);
-            model.max(maxFlowTime, all_flow_time).post();
-            IntVar sumFlowTime = model.intVar("sum_flow_time", 0, 999_999);
-            model.sum(all_flow_time, "=", sumFlowTime).post();
-            //model.setObjective(false, maxFlowTime);
-            objectives[0] = sumFlowTime;
-            objectives[1] = maxFlowTime;
+        //} else {
+        IntVar[] all_flow_time = new IntVar[nb_data];
+        IntVar[] jobs_ends = new IntVar[nb_data];
+        for (int i = 0; i < nb_data; i++) {
+            jobs_ends[i] = model.intVar(0, makespan);
+            model.max(jobs_ends[i], jobEnds[i]).post();
+
+            //IntVar flow = model.intVar(0, makespan);
+            //model.arithm(end_time, "-", flow, "=", starting_times[i]).post();
+            IntVar flow = model.intView(1, jobs_ends[i], -starting_times[i]);
+            all_flow_time[i] = flow;
         }
+        IntVar maxFlowTime = model.intVar("max_flow_time", 0, 999_999);
+        model.max(maxFlowTime, all_flow_time).post();
+
+        IntVar sumFlowTime = model.intVar("sum_flow_time", 0, 999_999);
+        model.sum(all_flow_time, "=", sumFlowTime).post();
+
+        IntVar max_makespan = model.intVar("makespan", 0,999_999);
+        model.max(max_makespan, jobs_ends).post();
+        //model.setObjective(false, maxFlowTime);
+        objectives[0] = sumFlowTime;
+        objectives[1] = maxFlowTime;
+        objectives[2] = max_makespan;
+        //}
 
         //----- SOLVER -----
         Solver solver = model.getSolver();
@@ -490,7 +496,7 @@ public class SchedulingWithDiffN {
         //solver.setRestarts(i -> solver.getFailCount() > i, new GeometricalCutoff(600, 1.01), 50_000);
 
         //solver.showShortStatistics();
-        //solver.limitTime("600s");
+        solver.limitTime("9000s");
         //solver.showDecisions(() -> "" + model.getEnvironment().getWorldIndex());
         //solver.showContradiction();
         //solver.showRestarts(()->"R:"+model.getEnvironment().getWorldIndex());
@@ -599,6 +605,7 @@ public class SchedulingWithDiffN {
             return diff;
         });
         sorter = new ArraySort<>(nb_nodes, false, true);
+        //TODO: parler a charles de ce la taille du table cidx qui fait par charles avant  un taille de 0 a nb_nodes-1 mais cella provoque une erreur
         int[] cidx = ArrayUtils.array(0, nb_nodes - 1);
         sorter.sort(cidx, nb_nodes, (i, j) -> (int) ((cpus[i] - cpus[j]) * 1000));
         for (int i = 0; i < nb_data; i++) {
