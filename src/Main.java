@@ -5,8 +5,6 @@ import org.chocosolver.solver.*;
 import org.chocosolver.solver.variables.IntVar;
 import org.chocosolver.solver.variables.Task;
 
-import static org.chocosolver.solver.search.strategy.Search.*;
-
 import org.chocosolver.solver.Model;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -63,12 +61,12 @@ public class Main {
         }
     }
 
-    public static void writeWorkConfigCSVV1(List<Scheduling.WorkConfig> works, String path) throws Exception {
+    public static void writeWorkConfigCSVV1(List<SchedulingV1.WorkConfig> works, String path) throws Exception {
         FileWriter writer = new FileWriter(path);
         // Header
         writer.write("task_index,job_index,start_time,end_time,node_index\n");
         // Rows
-        for (Scheduling.WorkConfig w : works) {
+        for (SchedulingV1.WorkConfig w : works) {
             writer.write(
                     w.taskindex + "," +
                             w.jobIndex + "," +
@@ -241,7 +239,7 @@ public class Main {
         //{10,50,100},{5,10,100},{20,50,100},{20,100,100},{50,100,100},
         //{10,50,10},{5,10,10},{20,50,10},{20,100,10},{50,100,10}
         int[][] combi = {
-                {20,100,10},
+                {100,100,10},
                 //{100,100,100},
                 //{5,10,100},
                 //{50,100,100},
@@ -333,49 +331,53 @@ public class Main {
 
 
             /// Call scheduler
-            if (Objects.equals("1", "0")) {
-                Scheduling.SchedulingResult result = Scheduling.runScheduler(
+            if (Objects.equals("0", "0")) {
+                SchedulingV1.SchedulingResult result = SchedulingV1.runScheduler(
                         //SchedulingWithDiffN.SchedulingResult result = SchedulingWithDiffN.runScheduler(
                         nodes.size(), nbData, data_sizes, works, jobs_type, bandwidths, cpus, starting_times,
                         //5, 3, data_sizes, works, jobs_type, bandwidths, cpus, starting_times,
                         null, 0, true
                 );
+                //String basePath = "/Users/cherif/Documents/Traveaux/Flowtime 2/results-"+lambda_+ File.separator + instance;
+                //writeWorkConfigCSV(result.worksExec,basePath + "/works_exec_solution.csv" );
+                //SchedulingV1.writeTransferConfigCSV(result.transfers, basePath + "/transfers_solution.csv");
+                //writeWorkConfigCSV(result.worksExec,basePath + "/works_exec_solution.csv" );
             } else if (Objects.equals("1", "1")) {
                 //Scheduling.SchedulingResult result = Scheduling.runScheduler(
                 SchedulingWithDiffN.SchedulingResult result = SchedulingWithDiffN.runScheduler(
                         nodes.size(), nbData, data_sizes, works, jobs_type, bandwidths, cpus, starting_times,
                         //5, 3, data_sizes, works, jobs_type, bandwidths, cpus, starting_times,
-                        null, 0, true
-                );
+                        null, 0, true, lambda_, instance);
 
-                //String basePath = "/Users/cherif/Documents/Traveaux/Flowtime 2/results-"+lambda_+ File.separator + instance;
-                String basePath = "/csimohammed/javaCSP/Flowtime 2/results-"+lambda_+ File.separator + instance;
+
+                String basePath = "/Users/cherif/Documents/Traveaux/Flowtime 2/results-"+lambda_+ File.separator + instance;
+                //String basePath = "/csimohammed/javaCSP/Flowtime 2/results-"+lambda_+ File.separator + instance;
                 // ---- Pure Java JSON saving ----
                 //String worksJson = toJsonArray(result.worksExec);
                 //String transfersJson = toJsonArray(result.transfers);
                 //System.out.println(""+result.worksExec);
                 writeWorkConfigCSV(result.worksExec,basePath + "/works_exec_solution.csv" );
-                SchedulingWithDiffN.writeTransferConfigCSV(result.transfers, basePath + "/transfers_solution.csv");
+                SchedulingV1.writeTransferConfigCSV(result.transfers, basePath + "/transfers_solution.csv");
 
             } else {
                 Model[] models = new Model[4];
-                Scheduling.runScheduler(
+                SchedulingV1.runScheduler(
                         //SchedulingWithDiffN.SchedulingResult result = SchedulingWithDiffN.runScheduler(
                         nodes.size(), nbData, data_sizes, works, jobs_type, bandwidths, cpus, starting_times,
                         models, 0, false);
                 SchedulingWithDiffN.runScheduler(
                         //SchedulingWithDiffN.SchedulingResult result = SchedulingWithDiffN.runScheduler(
                         nodes.size(), nbData, data_sizes, works, jobs_type, bandwidths, cpus, starting_times,
-                        models, 1, false);
+                        models, 1, false, lambda_, instance);
                 //5, 1, data_sizes, works, jobs_type, bandwidths, cpus, starting_times
                 SchedulingWithDiffN.runScheduler(
                         nodes.size(), nbData, data_sizes, works, jobs_type, bandwidths, cpus, starting_times,
-                        models, 2, false
+                        models, 2, false, lambda_, instance
                         //5, 1, data_sizes, works, jobs_type, bandwidths, cpus, starting_times
                 );
                 SchedulingWithDiffN.runScheduler(
                         nodes.size(), nbData, data_sizes, works, jobs_type, bandwidths, cpus, starting_times,
-                        models, 3, false
+                        models, 3, false, lambda_, instance
                         //5, 1, data_sizes, works, jobs_type, bandwidths, cpus, starting_times
                 );
                 ParallelPortfolio portfolio = new ParallelPortfolio();

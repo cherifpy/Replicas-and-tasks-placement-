@@ -1,4 +1,4 @@
-% Bag of Tasks Scheduling Model in MiniZinc
+% Bag of Tasks SchedulingV1 Model in MiniZinc
 % Converted from Java Choco Solver implementation
 
 include "globals.mzn";

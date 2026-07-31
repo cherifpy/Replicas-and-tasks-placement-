@@ -28,6 +28,7 @@ import org.chocosolver.solver.variables.Variable;
 import org.chocosolver.util.sort.ArraySort;
 import org.chocosolver.util.tools.ArrayUtils;
 
+import java.io.File;
 import java.io.FileWriter;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -37,7 +38,8 @@ import java.util.Random;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
-public class SchedulingWithDiffN {
+public class
+SchedulingWithDiffN {
 
     public static class state {
         int maxFlowTime;
@@ -100,7 +102,24 @@ public class SchedulingWithDiffN {
         }
     }
 
-    public static void writeNodeConfigCSV(List<Main.NodeConfig> nodes, String path) throws Exception {
+    public static void writeWorkConfigCSV(List<WorkConfig> works, String path) throws Exception {
+        FileWriter writer = new FileWriter(path);
+        // Header
+        writer.write("task_index,job_index,start_time,end_time,node_index\n");
+        // Rows
+        for (WorkConfig w : works) {
+            writer.write(
+            w.taskindex + "," +
+                    w.jobIndex + "," +
+                    w.startTime + "," +
+                    w.endTime + "," +
+                    w.nodeIndex + "\n"
+            );
+        }
+        writer.close();
+    }
+
+    public void writeNodeConfigCSV(List<Main.NodeConfig> nodes, String path) throws Exception {
         FileWriter writer = new FileWriter(path);
 
         // header
@@ -114,7 +133,7 @@ public class SchedulingWithDiffN {
         writer.close();
     }
 
-    public static void writeTransferConfigCSV(List<SchedulingWithDiffN.TransferConfig> transfers, String path) throws Exception {
+    public static void writeTransferConfigCSV(List<TransferConfig> transfers, String path) throws Exception {
         FileWriter writer = new FileWriter(path);
 
         // header
@@ -128,7 +147,7 @@ public class SchedulingWithDiffN {
         writer.close();
     }
 
-    public static SchedulingResult runScheduler(int nb_nodes, int nb_data, int[] data_sizes, int[][] works, int[] jobs_type, int[] bandwidths, double[] cpus, int[] starting_times, Model[] models, int pos, boolean solve) {
+    public static SchedulingResult runScheduler(int nb_nodes, int nb_data, int[] data_sizes, int[][] works, int[] jobs_type, int[] bandwidths, double[] cpus, int[] starting_times, Model[] models, int pos, boolean solve, int lambda_, String instance) {
         final int CPU_UNIT = 1; // to scale cpu speeds
         // compute an upper bound on makespan (same idea as python)
         long makespanLong = 0;
@@ -425,7 +444,7 @@ public class SchedulingWithDiffN {
         model.displayPropagatorOccurrences();
 
         IntVar[] decisionVars = decisionVariables(nb_nodes, nb_data, works, jobNodes, jobStarts, transferHeights, transferTasks);
-        hints(nb_nodes, nb_data, data_sizes, works, cpus, solver, jobNodes);
+        hints(nb_nodes, nb_data, data_sizes, works, cpus,  solver, jobNodes);//bandwidths,
 
         //solver.setNoGoodRecordingFromRestarts();
         ArraySort<?> sorter = new ArraySort<>(nb_nodes, false, true);
@@ -551,6 +570,22 @@ public class SchedulingWithDiffN {
                 System.out.printf("Data %d --> max : %d\n", i, Arrays.stream(jobEnds[i]).mapToInt(IntVar::getValue).max().getAsInt() - starting_times[i]);
             }
             System.out.printf("M%d: SumFlow %d; MaxFlow %d; Nb Transfers %d ;Time %.2f; Num Sol %d; \n", pos, objectives[0].getValue(), objectives[1].getValue(), transfersList.size(), solver.getTimeCount(), solver.getSolutionCount());
+
+
+
+            String basePath = "/Users/cherif/Documents/Traveaux/Flowtime 2/results-"+lambda_+ File.separator + instance;
+
+            // ---- Pure Java JSON saving ----
+            //String worksJson = toJsonArray(result.worksExec);
+            //String transfersJson = toJsonArray(result.transfers);
+            //System.out.println(""+result.worksExec);
+            try {
+                writeWorkConfigCSV(worksList,basePath + "/works_exec_solution.csv" );
+                writeTransferConfigCSV(transfersList, basePath + "/transfers_solution.csv");
+            } catch (Exception e) {
+                throw new RuntimeException(e);
+            }
+
         });
         //solver.findLexOptimalSolution(objectives, false);
 
@@ -563,8 +598,8 @@ public class SchedulingWithDiffN {
             model.setObjective(false, objectives[0]);
             models[pos] = model;
         }
-        SchedulingResult result = new SchedulingResult(transfersList, worksList);
 
+        SchedulingResult result = new SchedulingResult(transfersList, worksList);
         return result;
     }
 
@@ -605,11 +640,15 @@ public class SchedulingWithDiffN {
             return diff;
         });
         sorter = new ArraySort<>(nb_nodes, false, true);
-        //TODO: parler a charles de ce la taille du table cidx qui fait par charles avant  un taille de 0 a nb_nodes-1 mais cella provoque une erreur
+        //TODO: y'a un probleme ici que je ne comprend pas
         int[] cidx = ArrayUtils.array(0, nb_nodes - 1);
         sorter.sort(cidx, nb_nodes, (i, j) -> (int) ((cpus[i] - cpus[j]) * 1000));
+        int j = 0;
         for (int i = 0; i < nb_data; i++) {
-            int ii = cidx[i];
+            if(j==nb_nodes){
+                j = 0;
+            }
+            int ii = cidx[j];
             int value = 0;
             int f = Math.ceilDiv(works[i].length, nb_nodes);
             //2;
@@ -624,7 +663,144 @@ public class SchedulingWithDiffN {
                     value++;
                 }
             }
+            j++;
         }
+    }
+
+    private static void hints2(int nb_nodes, int nb_data, int[] data_sizes, int[][] works, double[] cpus, Solver solver, IntVar[][] jobNodes) {
+
+        // ---- Thresholds pour classifier "volumineux" vs "léger" ----
+        int medianData = median(data_sizes);
+        int[] workLoads = new int[nb_data];
+        for (int i = 0; i < nb_data; i++) {
+            workLoads[i] = works[i].length * works[i][0];
+        }
+        int medianWork = median(workLoads);
+
+        // ---- Classification des nœuds en 4 catégories ----
+        // Les nœuds sont triés par cpus[], les intervalles sont basés sur NB_NODES
+        // Cat 0: [0,     0.24*N)  → CPU++ / BW--
+        // Cat 1: [0.24N, 0.50N)  → CPU-- / BW--
+        // Cat 2: [0.50N, 0.74N)  → CPU++ / BW++
+        // Cat 3: [0.74N, N)      → CPU-- / BW++
+
+        // On trie les nœuds par CPU décroissant pour avoir un ordre cohérent
+        ArraySort<?> nodeSorter = new ArraySort<>(nb_nodes, false, true);
+        int[] cidx = ArrayUtils.array(0, nb_nodes - 1);
+        nodeSorter.sort(cidx, nb_nodes, (i, j) -> (int) ((cpus[j] - cpus[i]) * 1000)); // décroissant
+
+        // Intervalles de catégories
+        int[] catStart = new int[4];
+        int[] catEnd   = new int[4];
+        double[] sizes = {0.24, 0.26, 0.24, 0.26};
+        double cumul = 0;
+        for (int c = 0; c < 4; c++) {
+            catStart[c] = (int) Math.round(cumul * nb_nodes);
+            cumul += sizes[c];
+            catEnd[c]   = (int) Math.round(cumul * nb_nodes);
+        }
+
+        // Curseurs par catégorie (round-robin à l'intérieur de chaque cat)
+        int[] catCursors = new int[4];
+        for (int c = 0; c < 4; c++) catCursors[c] = catStart[c];
+
+        // Fonction helper : prochain nœud dans une catégorie (round-robin)
+        // On l'inlinera ci-dessous
+
+        // ---- Tri des données : les plus volumineuses en premier ----
+        ArraySort<?> dataSorter = new ArraySort<>(nb_data, false, true);
+        int[] didx = ArrayUtils.array(0, nb_data - 1);
+        dataSorter.sort(didx, nb_data, (i, j) -> {
+            int diff = data_sizes[j] - data_sizes[i];
+            if (diff == 0) diff = workLoads[j] - workLoads[i];
+            return diff;
+        });
+
+        // ---- Dispatch ----
+        for (int i = 0; i < nb_data; i++) {
+            int di = didx[i];
+            boolean bigData = data_sizes[di] >= medianData;
+            boolean bigWork = workLoads[di]  >= medianWork;
+
+            // Choix de la catégorie selon la matrice
+            int targetCat;
+            if      ( bigData &&  bigWork) targetCat = 2; // CPU++ BW++
+            else if ( bigData && !bigWork) targetCat = 3; // CPU-- BW++
+            else if (!bigData &&  bigWork) targetCat = 0; // CPU++ BW--
+            else                           targetCat = 1; // CPU-- BW-- (léger)
+
+            // Nœud cible via round-robin dans la catégorie
+            int cursor = catCursors[targetCat];
+            int nodeIdx = cidx[cursor];
+
+            // Avancer le curseur (round-robin dans l'intervalle)
+            catCursors[targetCat]++;
+            if (catCursors[targetCat] >= catEnd[targetCat]) {
+                catCursors[targetCat] = catStart[targetCat];
+            }
+
+            // Dispatch de tous les works du job sur ce nœud
+            // (même logique de spread que l'original si vous voulez distribuer sur plusieurs nœuds)
+            for (int k = 0; k < works[di].length; k++) {
+
+                solver.addHint(jobNodes[di][k], nodeIdx);
+            }
+        }
+    }
+
+    private static void hints3(int nb_nodes, int nb_data, int[] data_sizes,
+                               int[][] works, double[] cpus, int[] bandwidths,
+                               Solver solver, IntVar[][] jobNodes) {
+
+        double minCpu = Arrays.stream(cpus).min().getAsDouble();
+        int minBw = Arrays.stream(bandwidths).min().getAsInt();
+
+        // SEPT : trier les jobs par coût estimé croissant (plus court d'abord)
+        int[] didx = ArrayUtils.array(0, nb_data - 1);
+        ArraySort<?> sorter = new ArraySort<>(nb_data, false, true);
+        sorter.sort(didx, nb_data, (i, j) -> {
+            double costI = (double) data_sizes[i] * minBw
+                    + (double) works[i].length * works[i][0] * minCpu;
+            double costJ = (double) data_sizes[j] * minBw
+                    + (double) works[j].length * works[j][0] * minCpu;
+            return Double.compare(costI, costJ);
+        });
+
+        // Charge courante estimée par nœud
+        double[] nodeLoad = new double[nb_nodes];
+
+        for (int i = 0; i < nb_data; i++) {
+            int di = didx[i];
+            int workDuration = works[di][0];
+            int dataSize = data_sizes[di];
+
+            for (int k = 0; k < works[di].length; k++) {
+
+                int bestNode = -1;
+                double bestScore = Double.MAX_VALUE;
+
+                for (int n = 0; n < nb_nodes; n++) {
+                    double transferCost = (double) dataSize * bandwidths[n];
+                    double execCost     = (double) workDuration * cpus[n];
+                    double completionTime = nodeLoad[n] + transferCost + execCost;
+
+                    if (completionTime < bestScore) {
+                        bestScore = completionTime;
+                        bestNode = n;
+                    }
+                }
+
+                solver.addHint(jobNodes[di][k], bestNode);
+                nodeLoad[bestNode] += (double) dataSize * bandwidths[bestNode]
+                        + (double) workDuration * cpus[bestNode];
+            }
+        }
+    }
+    // Helper : médiane d'un tableau
+    private static int median(int[] arr) {
+        int[] sorted = arr.clone();
+        Arrays.sort(sorted);
+        return sorted[sorted.length / 2];
     }
 
     private static INeighbor getNeighbor0(int nb_data, int[][] works, int[] starting_times, IntVar[][] jobNodes, IntVar[][] jobStarts, IntVar[][] jobEnds) {

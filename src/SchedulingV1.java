@@ -1,24 +1,15 @@
 
-import org.chocosolver.memory.IStateInt;
 import org.chocosolver.solver.Model;
 import org.chocosolver.solver.Settings;
-import org.chocosolver.solver.Solution;
 import org.chocosolver.solver.Solver;
 import org.chocosolver.solver.constraints.Constraint;
-import org.chocosolver.solver.constraints.extension.Tuples;
 import org.chocosolver.solver.constraints.nary.automata.FA.FiniteAutomaton;
 import org.chocosolver.solver.constraints.nary.automata.FA.IAutomaton;
-import org.chocosolver.solver.objective.OptimizationPolicy;
-import org.chocosolver.solver.search.limits.FailCounter;
-import org.chocosolver.solver.search.loop.lns.neighbors.*;
-import org.chocosolver.solver.search.restart.GeometricalCutoff;
 import org.chocosolver.solver.search.restart.InnerOuterCutoff;
-import org.chocosolver.solver.search.restart.LubyCutoff;
 import org.chocosolver.solver.search.restart.Restarter;
 import org.chocosolver.solver.search.strategy.BlackBoxConfigurator;
 import org.chocosolver.solver.search.strategy.Search;
 import org.chocosolver.solver.search.strategy.assignments.DecisionOperatorFactory;
-import org.chocosolver.solver.search.strategy.decision.Decision;
 import org.chocosolver.solver.search.strategy.selectors.values.*;
 import org.chocosolver.solver.search.strategy.selectors.values.IntDomainMin;
 import org.chocosolver.solver.search.strategy.selectors.values.IntValueSelector;
@@ -30,20 +21,14 @@ import org.chocosolver.solver.search.strategy.strategy.MetaStrategy;
 import org.chocosolver.solver.search.strategy.strategy.RoundRobin;
 import org.chocosolver.solver.variables.BoolVar;
 import org.chocosolver.solver.variables.IntVar;
-import org.chocosolver.solver.variables.OptionalTask;
 import org.chocosolver.solver.variables.Task;
 import org.chocosolver.util.bandit.Policy;
-import org.chocosolver.util.sort.ArraySort;
 import org.chocosolver.util.tools.ArrayUtils;
 
 import java.io.FileWriter;
 import java.util.*;
-import java.util.Random;
 
-import static org.chocosolver.solver.search.strategy.Search.minDomLBSearch;
-import static org.chocosolver.solver.search.strategy.Search.roundRobinSearch;
-
-public class Scheduling {
+public class SchedulingV1 {
 
     public static class state {
         int maxFlowTime;
@@ -489,7 +474,7 @@ public class Scheduling {
         //----- SOLVER -----
         Solver solver = model.getSolver();
         //solver.showShortStatistics();
-        //solver.limitTime("600s");
+        //solver.limitTime("9800s");
 
         List<TransferConfig> transfersList = new ArrayList<>();
         List<WorkConfig> worksList = new ArrayList<>();
@@ -674,13 +659,13 @@ public class Scheduling {
                 for (int i = 0; i < nb_data; i++) {
                     if (transferHeights[j][i].getValue() == 1) {
                         //System.out.println("  Data " + i + " transferred to " + j + " at " + transferTasks[j][i].getStart().getValue() + " (dur: " + transferTasks[j][i].getDuration().getValue() + ")");
-                        System.out.printf("\t\tData %d : done, %d, %d\n", i, transferTasks[j][i].getStart().getValue(), transferTasks[j][i].getEnd().getValue());
+                        //System.out.printf("\t\tData %d : done, %d, %d\n", i, transferTasks[j][i].getStart().getValue(), transferTasks[j][i].getEnd().getValue());
                         int[] wl = works[i];
                         for (int k = 0; k < wl.length; k++) {
                             if (workHeights[j][i][k].isInstantiatedTo(1)) {
                                 //System.out.printf("     Job %d from %d executed at %d (dur: %d) on node %d\n",
                                 //        k, i, jobStarts[i][k].getValue(), jobDurations[i][k].getValue(), j);
-                                System.out.printf("\t\tJob %d-%d : active, %d, %d\n", i, k, workStarts[j][i][k].getValue(), workEnds[j][i][k].getValue());
+                                //System.out.printf("\t\tJob %d-%d : active, %d, %d\n", i, k, workStarts[j][i][k].getValue(), workEnds[j][i][k].getValue());
                             }
                         }
 

@@ -38,6 +38,7 @@ import java.util.List;
  * @author Charles Prud'homme
  * @since 03/09/2015
  */
+
 public class MyMoveLNS implements Move {
 
     /**

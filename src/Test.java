@@ -7,7 +7,6 @@ import java.io.FileWriter;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
-import java.util.Set;
 
 import static org.chocosolver.solver.search.strategy.Search.minDomLBSearch;
 
@@ -72,14 +71,14 @@ public class Test {
         writer.close();
     }
 
-    public static void writeTransferConfigCSV(List<Scheduling.TransferConfig> transfers, String path) throws Exception {
+    public static void writeTransferConfigCSV(List<SchedulingV1.TransferConfig> transfers, String path) throws Exception {
         FileWriter writer = new FileWriter(path);
 
         // header
         writer.write("job_index,start_time,end_time,node_index\n");
 
         // rows
-        for (Scheduling.TransferConfig t : transfers) {
+        for (SchedulingV1.TransferConfig t : transfers) {
             writer.write(
                     t.jobIndex + "," +
                             t.startTime + "," +
