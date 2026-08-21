@@ -18,6 +18,7 @@ hidden: false
 - $N$ : nombre de noeuds disponibles sur la grille, $\forall j \in [0, N - 1]$:
     - $B_j$ : bande passante vers le noeud $j$
     - $P_j$ : cpu du noeud $j$
+    - $M_j$ : capacité de stockage du noeud $j$
 
 ### Variables
 $\forall i \in [0,D-1], \forall j \in [0,N-1]$:
@@ -32,6 +33,10 @@ $\forall i \in [0,D-1], \forall j \in [0,T_i-1]$:
 - $jd_{i,k}$ : durée traitement du job $k$ de la donnée $i$
 - $je_{i,k}$ : date de fin de traitement du job $k$ de la donnée $i$
 
+$\forall i \in [0,D-1], \forall j \in [0,N-1]$:
+- $r_{i,j}$ : date de libération (suppression possible) de la copie de $i$ sur $j$
+- $\delta_{i,j}$ : durée d'occupation du stockage de $i$ sur $j$
+
 
 ### Domaines
 $\forall i \in [0,D-1], \forall j \in [0,N-1]$:
@@ -45,6 +50,10 @@ $\forall i \in [0,D-1], \forall k \in [0,T_i-1]$:
 - $dom(js_{i,k}) = [A_i, +\infty)$ 
 - $dom(jd_{i,k}) = [0, +\infty)$ 
 - $dom(je_{i,k}) = [A_i, +\infty)$ 
+
+$\forall i \in [0,D-1], \forall j \in [0,N-1]$:
+- $dom(r_{i,j}) = [A_i, +\infty)$
+- $dom(\delta_{i,j}) = [0, +\infty)$
 
 
 ### Contraintes
@@ -71,6 +80,38 @@ $$ \sum_{i=0}^{D-1}\sum_{k=0}^{T_i-1} {\Large\mathbb{1}}_{(jn_{i,k} = j \land js
 $$\iff DiffN(js, jn, jd, 1) \quad\quad \forall j \in [0,N-1]$$
 10. Sur un noeud, la somme des temps d'exécution des jobs d'une donnée doit être supérieure, d'un facteur $\alpha$ $(\alpha=2)$, au temps de transfert:
 $$\sum_{k=0}^{T_i-1} {\Large\mathbb{1}}_{(jn_{i,k} = j)}\times jd_{i,k} \ge \alpha \times (t_{i,j} \times d_{i,j})  \quad\quad \forall i \in [0,D-1], \forall j \in [0,N-1]$$
+
+#### Contrainte de capacité de stockage <sup style="color:#0ca30c;font-weight:600;">● nouveau</sup>
+
+Une fois transférée sur un noeud, une donnée y occupe de l'espace disque jusqu'à ce que toutes les taches de cette donnée affectés à ce noeud soient terminés (la copie peut alors être supprimée). L'espace disque de chaque noeud étant limité, la quantité de données présentes simultanément ne doit jamais dépasser sa capacité.
+
+11. Date de libération d'une copie: elle ne peut être supprimée qu'une fois que toutes les taches de $i$ affectés à $j$ sont terminés (si aucun job de $i$ n'est affecté à $j$, la valeur plancher $s_{i,j}$ est neutre car $t_{i,j}=0$ dans ce cas):
+$$ r_{i,j} = \max_{k=0}^{T_i-1} \Big( {\Large\mathbb{1}}_{(jn_{i,k} = j)} \times je_{i,k} \;+\; {\Large\mathbb{1}}_{(jn_{i,k} \neq j)} \times s_{i,j} \Big) \quad\quad \forall i \in [0,D-1], \forall j \in [0,N-1] $$
+12. Durée d'occupation du stockage, du début du transfert jusqu'à la libération:
+$$ \delta_{i,j} = r_{i,j} - s_{i,j} \quad\quad \forall i \in [0,D-1], \forall j \in [0,N-1] $$
+13. Sur un noeud, à tout instant, la somme des tailles des données présentes ne doit pas dépasser la capacité de stockage:
+$$ \sum_{i=0}^{D-1} {\Large\mathbb{1}}_{(s_{i,j}\leq t \land t < r_{i,j})} \times S_i \leq M_j \quad\quad \forall j \in [0,N-1], \forall t \in Horizon$$
+$$\iff Cumulative(s_{\cdot,j}, \delta_{\cdot,j}, r_{\cdot,j}, t_{\cdot,j} \times S_{\cdot}) \leq M_j \quad\quad \forall j \in [0,N-1]$$
+
+_Remarque_ : le début d'occupation est pris égal à $s_{i,j}$ (début du transfert) plutôt que $e_{i,j}$ (fin du transfert), par hypothèse conservatrice — l'espace est réservé dès que le transfert commence. Ce mécanisme garantit aussi que toutes les répliques d'une donnée sont libérées au plus tard à la fin globale de son traitement: chaque noeud libère sa copie dès la fin de ses propres taches, et la fin globale correspond au maximum de ces libérations locales.
+
+#### Bande passante partagée du master (proposition, non implémentée) <sup style="color:#0ca30c;font-weight:600;">● nouveau</sup>
+
+Tous les transferts partent du master: sa bande passante sortante est donc une ressource unique partagée par l'ensemble des transferts en cours, quel que soit le noeud de destination. Contrairement aux contraintes précédentes, ceci change la nature de $d_{i,j}$: ce n'est plus une constante précalculée $\lceil S_i / B_j \rceil$ mais une variable liée au débit réellement alloué au transfert.
+
+Nouveau paramètre:
+- $B_M$ : bande passante totale disponible en sortie du master
+
+Nouvelle variable, $\forall i \in [0,D-1], \forall j \in [0,N-1]$:
+- $\beta_{i,j}$ : débit alloué au transfert de $i$ vers $j$, $dom(\beta_{i,j}) = (0, B_j]$
+
+14. Le débit alloué à un transfert doit permettre d'écouler toute la donnée pendant sa durée:
+$$ d_{i,j} \times \beta_{i,j} \ge S_i \quad\quad \forall i \in [0,D-1], \forall j \in [0,N-1] $$
+15. À tout instant, la somme des débits des transferts actifs (tous noeuds confondus) ne peut dépasser la bande passante du master:
+$$ \sum_{i=0}^{D-1}\sum_{j=0}^{N-1} {\Large\mathbb{1}}_{(s_{i,j}\leq t \land t < e_{i,j})} \times \beta_{i,j} \leq B_M \quad\quad \forall t \in Horizon$$
+$$\iff Cumulative(s_{\cdot,\cdot}, d_{\cdot,\cdot}, t_{\cdot,\cdot} \times \beta_{\cdot,\cdot}, B_M)$$
+
+_Remarque_ : un transfert peut donc être ralenti (durée allongée) si le master est déjà occupé par d'autres transferts au même moment — plus fidèle à la réalité qu'un simple contrôle d'admission à débit fixe, mais transforme $d_{i,j}$ en variable, ce qui impacterait aussi la contrainte 10 (ratio transfert/exécution) et l'objectif, qui utilisent actuellement $d_{i,j}$ comme une constante.
 
 ### Objectif
 

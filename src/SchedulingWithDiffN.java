@@ -41,6 +41,10 @@ import java.util.stream.IntStream;
 public class
 SchedulingWithDiffN {
 
+    // Active/desactive la contrainte de partage de bande passante (capacite=1
+    // par noeud pour les transferts). Desactivee par defaut.
+    public static boolean ENABLE_BANDWIDTH_SHARING_CONSTRAINT = false;
+
     public static class state {
         int maxFlowTime;
         int timespane;
@@ -147,7 +151,7 @@ SchedulingWithDiffN {
         writer.close();
     }
 
-    public static SchedulingResult runScheduler(int nb_nodes, int nb_data, int[] data_sizes, int[][] works, int[] jobs_type, int[] bandwidths, double[] cpus, int[] starting_times, Model[] models, int pos, boolean solve, int lambda_, String instance) {
+    public static SchedulingResult runScheduler(int nb_nodes, int nb_data, int[] data_sizes, int[][] works, int[] jobs_type, int[] bandwidths, double[] cpus, int[] storage_capacity, int[] starting_times, Model[] models, int pos, boolean solve, int lambda_, String instance) {
         final int CPU_UNIT = 1; // to scale cpu speeds
         // compute an upper bound on makespan (same idea as python)
         long makespanLong = 0;
@@ -218,6 +222,12 @@ SchedulingWithDiffN {
                 Task t = new Task(s, durationVar, end);
                 transferTasks[j][i] = t;
                 transferHeights[j][i] = h;
+                // Reduction de l'espace de recherche : si la donnee i ne peut pas
+                // tenir dans l'espace de stockage du noeud j, le transfert vers j
+                // est impossible -> on fixe la variable a 0.
+                if (data_sizes[i] > storage_capacity[j]) {
+                    model.arithm(h, "=", 0).post();
+                }
             }
         }
 
@@ -233,6 +243,20 @@ SchedulingWithDiffN {
             jobDurations[i] = new IntVar[wl.length];
             jobEnds[i] = new IntVar[wl.length];
             jobNodes[i] = new IntVar[wl.length];
+
+            // Reduction de l'espace de recherche : un noeud dont la capacite de
+            // stockage est trop petite pour la donnee i ne peut de toute facon
+            // jamais recevoir son transfert (transferHeights fixe a 0 plus haut),
+            // donc aucune tache liee a cette donnee ne peut s'y executer non plus.
+            // On retire directement ces noeuds du domaine de jobNodes.
+            List<Integer> validNodesList = new ArrayList<>();
+            for (int j = 0; j < nb_nodes; j++) {
+                if (data_sizes[i] <= storage_capacity[j]) validNodesList.add(j);
+            }
+            int[] validNodes = validNodesList.isEmpty()
+                    ? ArrayUtils.array(0, nb_nodes - 1) // instance infaisable ; on laisse les autres contraintes le detecter
+                    : validNodesList.stream().mapToInt(Integer::intValue).toArray();
+
             for (int k = 0; k < wl.length; k++) {
                 int w = wl[k];
                 jobStarts[i][k] = model.intVar("start_work_d" + i + "_w" + k, starting_times[i], makespan, true);
@@ -243,7 +267,7 @@ SchedulingWithDiffN {
                 int min = Arrays.stream(durations).min().getAsInt();
                 int max = Arrays.stream(durations).max().getAsInt();
                 jobDurations[i][k] = model.intVar("duration_work_d" + i + "_w" + k, min, max);
-                jobNodes[i][k] = model.intVar("node_work_d" + i + "_w" + k, 0, nb_nodes - 1);
+                jobNodes[i][k] = model.intVar("node_work_d" + i + "_w" + k, validNodes);
                 model.element(jobDurations[i][k], durations, jobNodes[i][k]).post();
                 jobEnds[i][k] = model.intVar("end_work_d" + i + "_w" + k, starting_times[i], makespan, true);
                 model.arithm(jobStarts[i][k], "+", jobDurations[i][k], "=", jobEnds[i][k]).post();
@@ -326,18 +350,55 @@ SchedulingWithDiffN {
         //}
 
 
+        // ----- STORAGE CONSTRAINT -----
+        // Data i occupies storage on node j from the moment its transfer to j
+        // starts until the last work assigned to that node for that data
+        // finishes (release time) -- that's when it can be deleted locally.
+        Task[][] storageTasks = new Task[nb_nodes][nb_data];
+        IntVar[][] storageHeights = new IntVar[nb_nodes][nb_data];
+        for (int i = 0; i < nb_data; i++) {
+            int[] wl = works[i];
+            for (int j = 0; j < nb_nodes; j++) {
+                IntVar transferStart = transferTasks[j][i].getStart();
+
+                // release_ij = max end time among works of data i actually assigned to node j;
+                // falls back to transferStart when no work of i is on j (storage then irrelevant
+                // since storageHeights[j][i] will be 0).
+                IntVar[] candidateEnds = new IntVar[wl.length];
+                for (int k = 0; k < wl.length; k++) {
+                    BoolVar onJ = jobNodes[i][k].eq(j).boolVar();
+                    IntVar cand = model.intVar("release_cand_d" + i + "_n" + j + "_w" + k, starting_times[i], makespan, true);
+                    model.impXrelYC(cand, "=", jobEnds[i][k], 0, onJ);
+                    model.impXrelYC(cand, "=", transferStart, 0, onJ.not());
+                    candidateEnds[k] = cand;
+                }
+                IntVar release = model.intVar("release_d" + i + "_n" + j, starting_times[i], makespan, true);
+                model.max(release, candidateEnds).post();
+
+                IntVar storageDuration = model.intVar("storage_duration_d" + i + "_n" + j, 0, makespan, true);
+                storageTasks[j][i] = new Task(transferStart, storageDuration, release);
+                storageHeights[j][i] = transferHeights[j][i].mul(data_sizes[i]).intVar();
+            }
+        }
+        for (int j = 0; j < nb_nodes; j++) {
+            model.cumulative(storageTasks[j], storageHeights[j], model.intVar(storage_capacity[j])).post();
+        }
+
         // ----- CONSTRAINTS -----
         // Cumulative constraints for transfers on each node (capacity = 1)
-        for (int j = 0; j < nb_nodes; j++) {
-            Task[] tasksForNode = new Task[nb_data];
-            IntVar[] heightsForNode = new IntVar[nb_data];
-            for (int i = 0; i < nb_data; i++) {
-                tasksForNode[i] = transferTasks[j][i];
-                heightsForNode[i] = transferHeights[j][i];
+        // -> modelise le partage de bande passante (un seul transfert a la fois par noeud)
+        if (ENABLE_BANDWIDTH_SHARING_CONSTRAINT) {
+            for (int j = 0; j < nb_nodes; j++) {
+                Task[] tasksForNode = new Task[nb_data];
+                IntVar[] heightsForNode = new IntVar[nb_data];
+                for (int i = 0; i < nb_data; i++) {
+                    tasksForNode[i] = transferTasks[j][i];
+                    heightsForNode[i] = transferHeights[j][i];
+                }
+                // capacity = 1
+                // System.out.printf("Task_%d -- duration= %s%n", j, tasksForNode[0].getDuration());
+                model.cumulative(tasksForNode, heightsForNode, model.intVar(1)).post();
             }
-            // capacity = 1
-            // System.out.printf("Task_%d -- duration= %s%n", j, tasksForNode[0].getDuration());
-            model.cumulative(tasksForNode, heightsForNode, model.intVar(1)).post();
         }
         // At least one transfer per data (sum over nodes heights[j][i] >= 1)
         for (int i = 0; i < nb_data; i++) {

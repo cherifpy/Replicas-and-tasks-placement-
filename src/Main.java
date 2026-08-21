@@ -53,11 +53,17 @@ public class Main {
         public int bandwidth;
         public double computationNodes;
         public double energyConsumption;
+        public int storageCapacity;
 
         public NodeConfig(int bw, double cpu, double energy) {
+            this(bw, cpu, energy, Integer.MAX_VALUE / 2);
+        }
+
+        public NodeConfig(int bw, double cpu, double energy, int storageCapacity) {
             this.bandwidth = bw;
             this.computationNodes = cpu;
             this.energyConsumption = energy;
+            this.storageCapacity = storageCapacity;
         }
     }
 
@@ -117,8 +123,9 @@ public class Main {
             int bw = Integer.parseInt(parts[0]);
             double cpu = Double.parseDouble(parts[1]);
             double energy = Double.parseDouble(parts[2]);
+            int storage = parts.length >= 4 ? Integer.parseInt(parts[3]) : Integer.MAX_VALUE / 2;
 
-            list.add(new NodeConfig(bw, cpu, energy));
+            list.add(new NodeConfig(bw, cpu, energy, storage));
         }
 
         return list;
@@ -302,10 +309,12 @@ public class Main {
             int[] bandwidths = new int[nodes.size()];
             double[] cpus = new double[nodes.size()];
 
+            int[] storage_capacity = new int[nodes.size()];
             for (int i = 0; i < nodes.size(); i++) {
                 NodeConfig node = nodes.get(i);
                 bandwidths[i] = node.bandwidth;
                 cpus[i] = node.computationNodes;
+                storage_capacity[i] = node.storageCapacity;
             }
 
             int[] starting_times = new int[nbData];
@@ -345,7 +354,7 @@ public class Main {
             } else if (Objects.equals("1", "1")) {
                 //Scheduling.SchedulingResult result = Scheduling.runScheduler(
                 SchedulingWithDiffN.SchedulingResult result = SchedulingWithDiffN.runScheduler(
-                        nodes.size(), nbData, data_sizes, works, jobs_type, bandwidths, cpus, starting_times,
+                        nodes.size(), nbData, data_sizes, works, jobs_type, bandwidths, cpus, storage_capacity, starting_times,
                         //5, 3, data_sizes, works, jobs_type, bandwidths, cpus, starting_times,
                         null, 0, true, lambda_, instance);
 
@@ -367,16 +376,16 @@ public class Main {
                         models, 0, false);
                 SchedulingWithDiffN.runScheduler(
                         //SchedulingWithDiffN.SchedulingResult result = SchedulingWithDiffN.runScheduler(
-                        nodes.size(), nbData, data_sizes, works, jobs_type, bandwidths, cpus, starting_times,
+                        nodes.size(), nbData, data_sizes, works, jobs_type, bandwidths, cpus, storage_capacity, starting_times,
                         models, 1, false, lambda_, instance);
                 //5, 1, data_sizes, works, jobs_type, bandwidths, cpus, starting_times
                 SchedulingWithDiffN.runScheduler(
-                        nodes.size(), nbData, data_sizes, works, jobs_type, bandwidths, cpus, starting_times,
+                        nodes.size(), nbData, data_sizes, works, jobs_type, bandwidths, cpus, storage_capacity, starting_times,
                         models, 2, false, lambda_, instance
                         //5, 1, data_sizes, works, jobs_type, bandwidths, cpus, starting_times
                 );
                 SchedulingWithDiffN.runScheduler(
-                        nodes.size(), nbData, data_sizes, works, jobs_type, bandwidths, cpus, starting_times,
+                        nodes.size(), nbData, data_sizes, works, jobs_type, bandwidths, cpus, storage_capacity, starting_times,
                         models, 3, false, lambda_, instance
                         //5, 1, data_sizes, works, jobs_type, bandwidths, cpus, starting_times
                 );
