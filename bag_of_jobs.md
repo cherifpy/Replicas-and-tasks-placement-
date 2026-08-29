@@ -119,6 +119,21 @@ Minimiser la somme des _flow times_ par données.
 $$Minimize \sum_{i=0}^{D-1} \max_{k=0}^{T_i-1}(e_{i,k} - A_i) $$
 
 
+### The DiffN model
+In the DiffN model we will change the modelisation 
+
+so far the task are modeled as follows:
+* JobNodes define where the task is assigned
+* jobStarted is for the starting time of the task
+* and each of those created as many task we have $\times$ the nember of nodes 
+
+We will change this to, for each nodes, for each job, we create 2 variabales only 
+* one to represete the number of task of data $i$ that will be assigned to the node $j$
+* another variable is to know when thoses task will startes 
+
+by this we will reduice the number of variable in our model.
+
+
 #### Un exemple de solution
 ```mermaid
 gantt

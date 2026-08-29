@@ -42,8 +42,11 @@ public class
 SchedulingWithDiffN {
 
     // Active/desactive la contrainte de partage de bande passante (capacite=1
-    // par noeud pour les transferts). Desactivee par defaut.
-    public static boolean ENABLE_BANDWIDTH_SHARING_CONSTRAINT = false;
+    // par noeud pour les transferts). Activee par defaut : le master a une
+    // bande passante sortante infinie, seule la bande passante entrante du
+    // noeud limite le transfert -- un noeud ne peut donc recevoir qu'un seul
+    // transfert a la fois. Desactivable pour experimentation.
+    public static boolean ENABLE_BANDWIDTH_SHARING_CONSTRAINT = true;
 
     public static class state {
         int maxFlowTime;
@@ -176,9 +179,13 @@ SchedulingWithDiffN {
         makespanLong += 0;
         makespanLong += totalWork * CPU_UNIT * Math.max(1, maxCpu);
         makespanLong *= 2;
+        // The bound above only covers transfer+processing time from t=0; jobs
+        // arriving late (starting_times) need that budget on top of their own
+        // arrival, otherwise a slow-node transfer for a late job can end after
+        // the bound, producing an invalid (lb > ub) IntVar domain at creation.
+        makespanLong += maxStartingTime;
 
-
-        int makespan = 40_000;//(int) Math.min(makespanLong, Integer.MAX_VALUE);
+        int makespan = (int) Math.min(makespanLong, Integer.MAX_VALUE / 2);
 
         System.out.println("Computed makespan upper bound: " + makespan);
         // print inputs (summary)
@@ -218,16 +225,21 @@ SchedulingWithDiffN {
                 int d = (int) Math.ceil((double) data_sizes[i] / (double) bandwidths[j]);
                 IntVar durationVar = model.intVar(d);
                 IntVar end = model.intVar("end_transfer_d" + i + "_n" + j, starting_times[i] + d, makespan, true);
-                BoolVar h = model.boolVar("height_transfer_d" + i + "_n" + j);
+                BoolVar h;
+                if (data_sizes[i] > storage_capacity[j]) {
+                    h = model.boolVar("height_transfer_d" + i + "_n" + j, false);
+                    //model.arithm(h, "=", 0).post();
+                }else{
+                    h = model.boolVar("height_transfer_d" + i + "_n" + j);
+                }
+
                 Task t = new Task(s, durationVar, end);
                 transferTasks[j][i] = t;
                 transferHeights[j][i] = h;
                 // Reduction de l'espace de recherche : si la donnee i ne peut pas
                 // tenir dans l'espace de stockage du noeud j, le transfert vers j
                 // est impossible -> on fixe la variable a 0.
-                if (data_sizes[i] > storage_capacity[j]) {
-                    model.arithm(h, "=", 0).post();
-                }
+
             }
         }
 
@@ -575,8 +587,8 @@ SchedulingWithDiffN {
         }
         //solver.setRestarts(i -> solver.getFailCount() > i, new GeometricalCutoff(600, 1.01), 50_000);
 
-        //solver.showShortStatistics();
-        solver.limitTime("9000s");
+        solver.showShortStatistics();
+        solver.limitTime("150s");
         //solver.showDecisions(() -> "" + model.getEnvironment().getWorldIndex());
         //solver.showContradiction();
         //solver.showRestarts(()->"R:"+model.getEnvironment().getWorldIndex());
