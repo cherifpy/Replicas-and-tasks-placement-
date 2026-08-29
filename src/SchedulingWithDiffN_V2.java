@@ -231,28 +231,22 @@ SchedulingWithDiffN_V2 {
             }
         }
 
-        // Create work tasks: for each node, each data, each wor
-        //
-        IntVar[][] jobStarts = new IntVar[nb_data][];
-        IntVar[][] jobDurations = new IntVar[nb_data][];
-        IntVar[][] jobEnds = new IntVar[nb_data][];
-        IntVar[][] jobNodes = new IntVar[nb_data][];
-
-        IntVar[][] jobsOnNode = new IntVar[nb_data][nb_nodes];
-        IntVar[][] DataOccupation = new IntVar[nb_data][nb_nodes];
-
-        for(int i=0; i <  nb_data; i++){
-
-            for(int j=0; j< nb_nodes;j++){
-                // insuring that the DataOccupation is greter that the transfers end
-                DataOccupation[i][j] = model.intVar("Data_"+i+"_occupation_on_node_"+j, 0, makespan);
-                model.arithm(transferTasks[i][j].getEnd(),"<", DataOccupation[i][j]);
-
-                // insuring that the model
-                jobsOnNode[i][j] = model.intVar("Nb_Tasks_of_Data_"+i+"_affected_to_node_"+j, 0, works[i].length);
-            }
-
-        }
+        // ----- WORK BLOCKS (counting encoding) -----
+        // For each (data i, node j): exactly 2 decision variables instead of
+        // one IntVar pair per individual task -- count[i][j] = number of
+        // tasks of i assigned to j, blockTasks[i][j] = the contiguous block
+        // those tasks form on j (they always run back-to-back with no gaps,
+        // same as the per-task chaining this replaces enforced: with a
+        // single start/end per (i,j) there is no room left for another
+        // data's task to be interleaved in between). This replaces
+        // jobNodes/jobStarts/jobDurations/jobEnds (one IntVar per task, each
+        // with a domain over all nb_nodes nodes) with a fixed nb_data x
+        // nb_nodes grid, so the per-node resource constraint below only has
+        // to reason about nb_data blocks per node instead of
+        // nb_data x avg_tasks_per_data individual tasks.
+        IntVar[][] count = new IntVar[nb_data][nb_nodes];
+        Task[][] blockTasks = new Task[nb_data][nb_nodes];
+        int[][] unitDur = new int[nb_data][nb_nodes];
 
         IntVar[][] nb_transfers = new IntVar[nb_data][nb_nodes];
         for (int i = 0; i < nb_data; i++) {
@@ -264,38 +258,42 @@ SchedulingWithDiffN_V2 {
         int factor = 1;
         for (int i = 0; i < nb_data; i++) {
             int[] wl = works[i];
-            IntVar[] counters = new IntVar[nb_nodes];
+
+            IntVar transfers_counter = model.intVar(0, nb_nodes);
+            model.sum(nb_transfers[i], "=", transfers_counter).post();
+
             for (int j = 0; j < nb_nodes; j++) {
-                counters[j] = model.intVar(0, wl.length);
-                //model.count(j, jobNodes[i], counters[j]).post();
-                model.reifXrelC(counters[j], ">=", 1, jobsOnNode[j][i]);
-                // constraintes redondantes
-                for (int k = 0; k < wl.length - 1; k++) {
-                    transferHeights[j][i].eq(0).imp(jobNodes[i][k].ne(j)).post();
+                unitDur[i][j] = (int) (wl[0] * cpus[j]);
+                boolean nodeExcluded = data_sizes[i] > storage_capacity[j];
+
+                count[i][j] = model.intVar("count_d" + i + "_n" + j, 0, nodeExcluded ? 0 : wl.length);
+                IntVar blockStart = model.intVar("start_d" + i + "_n" + j, starting_times[i], makespan, true);
+                IntVar blockDur = count[i][j].mul(unitDur[i][j]).intVar();
+                IntVar blockEnd = model.intVar("end_d" + i + "_n" + j, starting_times[i], makespan, true);
+                blockTasks[i][j] = new Task(blockStart, blockDur, blockEnd);
+
+                // transferHeights[j][i] <=> at least one task of i lands on j
+                model.reifXrelC(count[i][j], ">=", 1, transferHeights[j][i]);
+
+                // the block can only start once the transfer to j has finished
+                model.impXrelYC(blockStart, ">=", transferTasks[j][i].getEnd(), 0, transferHeights[j][i]);
+
+                // inactive slot: pin its start to starting_times[i] (blockDur
+                // is then forced to 0) so it can never win the max() used for
+                // the flow-time objective further down.
+                model.impXrelC(blockStart, "=", starting_times[i], transferHeights[j][i].not());
+
+                // Transfer_time <= factor * sum(execution_time), only binding
+                // when i is replicated (transferred to >1 node) and actually
+                // placed on j -- blockDur is already the total execution time
+                // of i on j, no per-task sum needed anymore.
+                if (factor > 0) {
+                    BoolVar h = transfers_counter.gt(1).and(transferHeights[j][i]).boolVar();
+                    model.ifThen(h, model.arithm(blockDur, ">=", transferTasks[j][i].getDuration().getValue() * factor));
                 }
             }
 
-            model.globalCardinality(jobNodes[i], ArrayUtils.array(0, nb_nodes - 1), counters, true).post();
-            model.sum(counters, "=", wl.length).post();
-
-            // Transfer_time <= factor * sum(execution_time)
-            for (int j = 0; j < nb_nodes && factor > 0; j++) {
-                IntVar[] executions = new IntVar[works[i].length];
-                for (int k = 0; k < executions.length; k++) {
-                    executions[k] = model.isEq(jobNodes[i][k], j).mul(jobDurations[i][k]).intVar();
-                }
-                IntVar transfers_counter = model.intVar(0, nb_nodes);
-                model.sum(nb_transfers[i], "=", transfers_counter).post();
-                BoolVar h = transfers_counter.gt(1).and(transferHeights[j][i]).boolVar();
-                model.sum(executions, ">=", model.intView(transferTasks[j][i].getDuration().getValue() * factor, h, 0)).post();
-                //counters[j].gt(1).imp(exe).post();
-            }
-
-            for (int k = 0; k < wl.length - 1; k++) {
-                jobNodes[i][k].eq(jobNodes[i][k + 1]).imp(jobEnds[i][k].eq(jobStarts[i][k + 1])).post();
-                // very strict :
-                jobNodes[i][k].le(jobNodes[i][k + 1]).post();
-            }
+            model.sum(count[i], "=", wl.length).post();
         }
 
 
@@ -308,26 +306,15 @@ SchedulingWithDiffN_V2 {
         Task[][] storageTasks = new Task[nb_nodes][nb_data];
         IntVar[][] storageHeights = new IntVar[nb_nodes][nb_data];
         for (int i = 0; i < nb_data; i++) {
-            int[] wl = works[i];
             for (int j = 0; j < nb_nodes; j++) {
                 IntVar transferStart = transferTasks[j][i].getStart();
 
-                // release_ij = max end time among works of data i actually assigned to node j;
-                // falls back to transferStart when no work of i is on j (storage then irrelevant
-                // since storageHeights[j][i] will be 0).
-                IntVar[] candidateEnds = new IntVar[wl.length];
-                for (int k = 0; k < wl.length; k++) {
-                    BoolVar onJ = jobNodes[i][k].eq(j).boolVar();
-                    IntVar cand = model.intVar("release_cand_d" + i + "_n" + j + "_w" + k, starting_times[i], makespan, true);
-                    model.impXrelYC(cand, "=", jobEnds[i][k], 0, onJ);
-                    model.impXrelYC(cand, "=", transferStart, 0, onJ.not());
-                    candidateEnds[k] = cand;
-                }
-                IntVar release = model.intVar("release_d" + i + "_n" + j, starting_times[i], makespan, true);
-                model.max(release, candidateEnds).post();
-
+                // release_ij is now simply the block's own end -- no more
+                // per-task candidateEnds/max, the block already carries a
+                // single, consistent end time (0-duration and pinned to
+                // starting_times[i] when count[i][j]==0, see above).
                 IntVar storageDuration = model.intVar("storage_duration_d" + i + "_n" + j, 0, makespan, true);
-                storageTasks[j][i] = new Task(transferStart, storageDuration, release);
+                storageTasks[j][i] = new Task(transferStart, storageDuration, blockTasks[i][j].getEnd());
                 storageHeights[j][i] = transferHeights[j][i].mul(data_sizes[i]).intVar();
             }
         }
@@ -358,12 +345,25 @@ SchedulingWithDiffN_V2 {
             model.sum(arr, ">=", 1).post();
         }
 
-        // Each work must be done exactly once (sum of heights for a given (data i, work k) across nodes == 1)
-        model.diffN(ArrayUtils.flatten(jobStarts),
-                ArrayUtils.flatten(jobNodes),
-                ArrayUtils.flatten(jobDurations),
-                Arrays.stream(ArrayUtils.flatten(jobNodes)).map(j -> model.intVar(1)).toArray(IntVar[]::new),
-                true).post();
+        // A node executes at most one block at a time (mutual exclusion
+        // between different data's work blocks on the same node). Replaces
+        // the old 2D diffN over per-task (jobStarts, jobNodes, jobDurations)
+        // -- that trick used the node index as a second packing dimension to
+        // get "different node = no conflict" out of a single 2D diffN, which
+        // is no longer needed now that each node already has its own fixed
+        // slot in the (i,j) grid: it collapses to a plain per-node
+        // cumulative(capacity=1), the same pattern already used for storage
+        // and for the bandwidth-sharing transfer constraint above. A block
+        // with count[i][j]==0 has duration 0 and never occupies the node.
+        for (int j = 0; j < nb_nodes; j++) {
+            Task[] blocksForNode = new Task[nb_data];
+            IntVar[] blockHeights = new IntVar[nb_data];
+            for (int i = 0; i < nb_data; i++) {
+                blocksForNode[i] = blockTasks[i][j];
+                blockHeights[i] = model.intVar(1);
+            }
+            model.cumulative(blocksForNode, blockHeights, model.intVar(1)).post();
+        }
 
 
         // Transfer_time <= factor * sum(execution_time)
@@ -427,7 +427,9 @@ SchedulingWithDiffN_V2 {
         IntVar[] jobs_ends = new IntVar[nb_data];
         for (int i = 0; i < nb_data; i++) {
             jobs_ends[i] = model.intVar(0, makespan);
-            model.max(jobs_ends[i], jobEnds[i]).post();
+            IntVar[] endsForData = new IntVar[nb_nodes];
+            for (int j = 0; j < nb_nodes; j++) endsForData[j] = blockTasks[i][j].getEnd();
+            model.max(jobs_ends[i], endsForData).post();
 
             //IntVar flow = model.intVar(0, makespan);
             //model.arithm(end_time, "-", flow, "=", starting_times[i]).post();
@@ -455,8 +457,8 @@ SchedulingWithDiffN_V2 {
         model.displayVariableOccurrences();
         model.displayPropagatorOccurrences();
 
-        IntVar[] decisionVars = decisionVariables(nb_nodes, nb_data, works, jobNodes, jobStarts, transferHeights, transferTasks);
-        hints(nb_nodes, nb_data, data_sizes, works, cpus,  solver, jobNodes);//bandwidths,
+        IntVar[] decisionVars = decisionVariables(nb_nodes, nb_data, count, blockTasks, transferHeights, transferTasks);
+        hints(nb_nodes, nb_data, data_sizes, works, cpus, solver, count);
 
         //solver.setNoGoodRecordingFromRestarts();
         ArraySort<?> sorter = new ArraySort<>(nb_nodes, false, true);
@@ -497,37 +499,36 @@ SchedulingWithDiffN_V2 {
         );
         if (solve || pos == 1) {
             setLNS(solver,
-                //new AdaptiveNeighborhood(42,
                 new SequenceNeighborhood(
-                    getNeighbor1(nb_data, works, starting_times, jobNodes, jobStarts, jobEnds),
-                    getNeighbor2(nb_data, works, starting_times, jobNodes, jobStarts, jobEnds),
-                    getNeighbor3(nb_data, works, starting_times, jobNodes, jobStarts, jobEnds),
-                    getNeighbor1bis(nb_data, works, starting_times, jobNodes, jobStarts, jobEnds),
-                    getNeighbor2bis(nb_data, works, starting_times, jobNodes, jobStarts, jobEnds),
-                    getNeighbor3bis(nb_data, works, starting_times, jobNodes, jobStarts, jobEnds),
-                    getNeighbor4bis(nb_data, works, starting_times, jobNodes, jobStarts, jobEnds)
+                    getNeighbor1(nb_data, nb_nodes, starting_times, count, blockTasks),
+                    getNeighbor2(nb_data, nb_nodes, starting_times, count, blockTasks),
+                    getNeighbor3(nb_data, nb_nodes, starting_times, count, blockTasks),
+                    getNeighbor1bis(nb_data, nb_nodes, starting_times, count, blockTasks),
+                    getNeighbor2bis(nb_data, nb_nodes, starting_times, count, blockTasks),
+                    getNeighbor3bis(nb_data, nb_nodes, starting_times, count, blockTasks),
+                    getNeighbor4bis(nb_data, nb_nodes, starting_times, count, blockTasks)
                 ),
                 new FailCounter(model, nb_data * nb_nodes * 100));
         } else if (pos == 2) {
             setLNS(solver,
                 new SequenceNeighborhood(
-                    getNeighbor1bis(nb_data, works, starting_times, jobNodes, jobStarts, jobEnds),
-                    getNeighbor3bis(nb_data, works, starting_times, jobNodes, jobStarts, jobEnds)
+                    getNeighbor1bis(nb_data, nb_nodes, starting_times, count, blockTasks),
+                    getNeighbor3bis(nb_data, nb_nodes, starting_times, count, blockTasks)
                 ),
                 new FailCounter(model, nb_data * nb_nodes * 50));
         } else if (pos == 3) {
             setLNS(solver,
                 new SequenceNeighborhood(
-                    getNeighbor1(nb_data, works, starting_times, jobNodes, jobStarts, jobEnds),
-                    getNeighbor2bis(nb_data, works, starting_times, jobNodes, jobStarts, jobEnds),
-                    getNeighbor3bis(nb_data, works, starting_times, jobNodes, jobStarts, jobEnds)
+                    getNeighbor1(nb_data, nb_nodes, starting_times, count, blockTasks),
+                    getNeighbor2bis(nb_data, nb_nodes, starting_times, count, blockTasks),
+                    getNeighbor3bis(nb_data, nb_nodes, starting_times, count, blockTasks)
                 ),
                 new FailCounter(model, nb_data * nb_nodes * 100));
         }
         //solver.setRestarts(i -> solver.getFailCount() > i, new GeometricalCutoff(600, 1.01), 50_000);
 
         solver.showShortStatistics();
-        solver.limitTime("150s");
+        solver.limitTime(System.getenv("V2_TIME_LIMIT") != null ? System.getenv("V2_TIME_LIMIT") : "150s");
         //solver.showDecisions(() -> "" + model.getEnvironment().getWorldIndex());
         //solver.showContradiction();
         //solver.showRestarts(()->"R:"+model.getEnvironment().getWorldIndex());
@@ -542,45 +543,29 @@ SchedulingWithDiffN_V2 {
 
             transfersList.clear();
             worksList.clear();
-            boolean print = false;
-            for (int j = 0; j < nb_nodes ; j++) { //&& print
-                //System.out.printf("\tsection Node %d\n", j);
+            for (int j = 0; j < nb_nodes ; j++) {
                 for (int i = 0; i < nb_data; i++) {
                     if (transferHeights[j][i].getValue() == 1) {
-                        //System.out.println("  Data " + i + " transferred to " + j + " at " + transferTasks[j][i].getStart().getValue() + " (dur: " + transferTasks[j][i].getDuration().getValue() + ")");
-                        //System.out.printf("\t\tData %d : done, %d, %d\n", i, transferTasks[j][i].getStart().getValue(), transferTasks[j][i].getEnd().getValue());
-                        int[] wl = works[i];
-                        for (int k = 0; k < wl.length; k++) {
-                            if (jobNodes[i][k].isInstantiatedTo(j)) {
-                                //System.out.printf("     Job %d from %d executed at %d (dur: %d) on node %d\n",
-                                //        k, i, jobStarts[i][k].getValue(), jobDurations[i][k].getValue(), j);
-                                //System.out.printf("\t\tJob %d-%d : active, %d, %d\n", i, k, jobStarts[i][k].getValue(), jobEnds[i][k].getValue());
-                                WorkConfig tmp_work = new WorkConfig(k, i,jobStarts[i][k].getValue(),jobEnds[i][k].getValue(),j);
-                                worksList.add(tmp_work);
-                            }
+                        // Expand the (i,j) block back into one CSV row per
+                        // individual task, contiguous from the block start,
+                        // to keep the output format identical to the
+                        // per-task model (task_index/job_index/start/end/node)
+                        // -- required by validate_solution.py, gantt.py and
+                        // comparisons with the V1/AG outputs.
+                        int nbTasks = count[i][j].getValue();
+                        int t0 = blockTasks[i][j].getStart().getValue();
+                        for (int t = 0; t < nbTasks; t++) {
+                            int s = t0 + t * unitDur[i][j];
+                            int e = s + unitDur[i][j];
+                            worksList.add(new WorkConfig(t, i, s, e, j));
                         }
 
                         TransferConfig tmp_transfer = new TransferConfig(i, transferTasks[j][i].getStart().getValue(), transferTasks[j][i].getEnd().getValue(), j);
                         transfersList.add(tmp_transfer);
                     }
                 }
-
-                // TODO
-                /*for (Main.WorkEntry we : workTasks) {
-                    if (we.nodeIndex == j && we.height.getValue() == 1) {
-                        //System.out.println("  Work " + we.workIndex + " of Data " + we.dataIndex+ " processed from " + we.task.getStart() + " to " + we.task.getDuration());
-
-                        WorkConfig tmp_work = new WorkConfig(we.workIndex, we.dataIndex, we.task.getStart().getValue(), we.task.getEnd().getValue(), j);
-                        worksList.add(tmp_work);
-                    }*/
-
             }
 
-            //System.out.println();
-            //System.out.printf("Objectives = %d -- %d\n", objectives[0].getValue(), objectives[1].getValue());
-            for (int i = 0; i < nb_data && print; i++) {
-                System.out.printf("Data %d --> max : %d\n", i, Arrays.stream(jobEnds[i]).mapToInt(IntVar::getValue).max().getAsInt() - starting_times[i]);
-            }
             System.out.printf("M%d: SumFlow %d; MaxFlow %d; Nb Transfers %d ;Time %.2f; Num Sol %d; \n", pos, objectives[0].getValue(), objectives[1].getValue(), transfersList.size(), solver.getTimeCount(), solver.getSolutionCount());
 
 
@@ -620,15 +605,12 @@ SchedulingWithDiffN_V2 {
         solver.setMove(lns);
     }
 
-    private static IntVar[] decisionVariables(int nb_nodes, int nb_data, int[][] works, IntVar[][] jobNodes, IntVar[][] jobStarts, BoolVar[][] transferHeights, Task[][] transferTasks) {
+    private static IntVar[] decisionVariables(int nb_nodes, int nb_data, IntVar[][] count, Task[][] blockTasks, BoolVar[][] transferHeights, Task[][] transferTasks) {
         List<IntVar> vars = new ArrayList<>();
         for (int i = 0; i < nb_data; i++) {
-            for (int k = 0; k < works[i].length; k++) {
-                vars.add(jobNodes[i][k]);
-                vars.add(jobStarts[i][k]);
-            }
-            for (int k = 0; k < works[i].length; k++) {
-                //vars.add(jobStarts[i][k]);
+            for (int j = 0; j < nb_nodes; j++) {
+                vars.add(count[i][j]);
+                vars.add(blockTasks[i][j].getStart());
             }
         }
         for (int i = 0; i < nb_data; i++) {
@@ -641,7 +623,14 @@ SchedulingWithDiffN_V2 {
         return decisionVars;
     }
 
-    private static void hints(int nb_nodes, int nb_data, int[] data_sizes, int[][] works, double[] cpus, Solver solver, IntVar[][] jobNodes) {
+    private static void hints(int nb_nodes, int nb_data, int[] data_sizes, int[][] works, double[] cpus, Solver solver, IntVar[][] count) {
+        // Starting point adapted to the counting encoding: spread each
+        // data's tasks over up to 3 fast nodes (largest share on the
+        // fastest, round-robin across data) instead of a single node --
+        // with nb_nodes now the dominant factor in the search space (vs
+        // nb_tasks under the old per-task hints), concentrating everything
+        // on one node leaves the LNS too much rebalancing work to do from a
+        // degenerate starting point.
         ArraySort<?> sorter = new ArraySort<>(nb_data, false, true);
         int[] didx = ArrayUtils.array(0, nb_data - 1);
         sorter.sort(didx, nb_data, (i, j) -> {
@@ -651,31 +640,23 @@ SchedulingWithDiffN_V2 {
             }
             return diff;
         });
-        sorter = new ArraySort<>(nb_nodes, false, true);
-        //TODO: y'a un probleme ici que je ne comprend pas
+        ArraySort<?> nodeSorter = new ArraySort<>(nb_nodes, false, true);
         int[] cidx = ArrayUtils.array(0, nb_nodes - 1);
-        sorter.sort(cidx, nb_nodes, (i, j) -> (int) ((cpus[i] - cpus[j]) * 1000));
-        int j = 0;
-        for (int i = 0; i < nb_data; i++) {
-            if(j==nb_nodes){
-                j = 0;
+        nodeSorter.sort(cidx, nb_nodes, (i, j) -> (int) ((cpus[i] - cpus[j]) * 1000));
+
+        int cursor = 0;
+        for (int rank = 0; rank < nb_data; rank++) {
+            int i = didx[rank];
+            int nbTasks = works[i].length;
+            int groups = Math.min(3, nbTasks);
+            int remaining = nbTasks;
+            for (int g = 0; g < groups; g++) {
+                int node = cidx[cursor % nb_nodes];
+                cursor++;
+                int share = (g == groups - 1) ? remaining : Math.max(1, remaining / (groups - g));
+                solver.addHint(count[i][node], share);
+                remaining -= share;
             }
-            int ii = cidx[j];
-            int value = 0;
-            int f = Math.ceilDiv(works[i].length, nb_nodes);
-            //2;
-            int next = Math.ceilDiv(works[i].length, f);
-            for (int k = 0; k < works[i].length; k++) {
-                //int ii = cidx[Math.floorDiv(k, wpn)];
-                //int ii = cidx[(i + value) % nb_nodes];
-                solver.addHint(jobNodes[i][k], ii);
-                if (k == next) {
-                    //f *= 2;
-                    next += Math.max(1, Math.ceilDiv(works[i].length, f));
-                    value++;
-                }
-            }
-            j++;
         }
     }
 
@@ -835,266 +816,60 @@ SchedulingWithDiffN_V2 {
         };
     }
 
-    private static INeighbor getNeighbor1(int nb_data, int[][] works, int[] starting_times, IntVar[][] jobNodes, IntVar[][] jobStarts, IntVar[][] jobEnds) {
+    // ----- LNS neighborhoods, ported to the counting encoding -----
+    // The original per-task neighbors operated at (data, task) granularity;
+    // count[i][j]/blockTasks[i][j] only expose (data, node) granularity, so
+    // any neighbor that used to peel individual tasks off a specific node
+    // now has to free that data's whole placement instead -- see the plan
+    // (docs: harmonic-napping-wozniak.md) for the full reasoning. Where the
+    // original excluded the exact recorded value via removeValue() to force
+    // a genuine change (getNeighbor1/2/3), the ported version forbids the
+    // recorded count on the targeted node specifically; the "bis" variants
+    // keep the original's simpler "just free it, no exclusion" behaviour.
+
+    private static INeighbor getNeighbor1(int nb_data, int nb_nodes, int[] starting_times, IntVar[][] count, Task[][] blockTasks) {
         return new INeighbor() {
-            int[][] jn;
-            int[][] sn;
-            int[] maxs;
-            int[] imaxs;
-            int lim = 0;
-            int loops = 0;
-            final ArraySort<?> sorter = new ArraySort<>(nb_data, false, true);
-
-
-            @Override
-            public void recordSolution() {
-                jn = new int[nb_data][];
-                sn = new int[nb_data][];
-                maxs = new int[nb_data];
-                imaxs = new int[nb_data];
-                for (int i = 0; i < nb_data; i++) {
-                    jn[i] = new int[works[i].length];
-                    sn[i] = new int[works[i].length];
-                    for (int k = 0; k < works[i].length; k++) {
-                        jn[i][k] = jobNodes[i][k].getValue();
-                        sn[i][k] = jobStarts[i][k].getValue();
-                    }
-                    final int ii = i;
-                    maxs[i] = Arrays.stream(jobEnds[i]).mapToInt(v -> v.getValue() - starting_times[ii]).max().getAsInt();
-                    imaxs[i] = i;
-                }
-                sorter.sort(imaxs, nb_data, (i, j) -> maxs[j] - maxs[i]);
-                lim = 0;
-                loops = 1;
-            }
-
-            @Override
-            public void fixSomeVariables() throws ContradictionException {
-                for (int i = 0; i < nb_data /*&& loops < 1000*/; i++) {
-                    int ii = imaxs[i];
-                    for (int k = 0; k < works[ii].length; k++) {
-                        if (i == lim) {
-                            jobNodes[ii][k].removeValue(jn[ii][k], this);
-                        } else {
-                            jobNodes[ii][k].instantiateTo(jn[ii][k], this);
-                            jobStarts[ii][k].instantiateTo(sn[ii][k], this);
-                        }
-                    }
-                }
-            }
-
-            @Override
-            public void loadFromSolution(Solution solution) {
-
-            }
-
-            @Override
-            public void restrictLess() {
-                lim = (lim + 1) % nb_data;
-                if (lim == 0) {
-                    loops++;
-                    //System.out.printf("Loops %d\n", loops);
-                }
-            }
-        };
-    }
-
-    private static INeighbor getNeighbor2(int nb_data, int[][] works, int[] starting_times, IntVar[][] jobNodes, IntVar[][] jobStarts, IntVar[][] jobEnds) {
-        return new INeighbor() {
-            int[][] jn;
-            int[][] sn;
-            int[] maxs;
-            int[] imaxs;
-            int data = 0;
-            int work = 0;
-            final TIntObjectHashMap<TIntArrayList> mapping = new TIntObjectHashMap<>();
-            final ArraySort<?> sorter = new ArraySort<>(nb_data, false, true);
-
-
-            @Override
-            public void recordSolution() {
-                jn = new int[nb_data][];
-                sn = new int[nb_data][];
-                maxs = new int[nb_data];
-                imaxs = new int[nb_data];
-                mapping.clear();
-                for (int i = 0; i < nb_data; i++) {
-                    jn[i] = new int[works[i].length];
-                    sn[i] = new int[works[i].length];
-                    for (int k = 0; k < works[i].length; k++) {
-                        jn[i][k] = jobNodes[i][k].getValue();
-                        TIntArrayList list = mapping.get(i);
-                        if (list == null) {
-                            list = new TIntArrayList();
-                            mapping.put(i, list);
-                        }
-                        if (!list.contains(jn[i][k])) {
-                            list.add(jn[i][k]);
-                        }
-                        sn[i][k] = jobStarts[i][k].getValue();
-                    }
-                    final int ii = i;
-                    maxs[i] = Arrays.stream(jobEnds[i]).mapToInt(v -> v.getValue() - starting_times[ii]).max().getAsInt();
-                    imaxs[i] = i;
-                }
-                sorter.sort(imaxs, nb_data, (i, j) -> maxs[j] - maxs[i]);
-                data = 0;
-                work = 0;
-            }
-
-            @Override
-            public void fixSomeVariables() throws ContradictionException {
-                boolean move = false;
-                for (int i = 0; i < nb_data; i++) {
-                    int ii = imaxs[i];
-                    TIntArrayList values = mapping.get(ii);
-                    if (i == data) {
-                        for (int k = 0; k < works[ii].length; k++) {
-                            if (jn[ii][k] == values.get(work)) {
-                                jobNodes[ii][k].removeValue(jn[ii][k], this);
-                            } else {
-                                jobNodes[ii][k].instantiateTo(jn[ii][k], this);
-                                jobStarts[ii][k].instantiateTo(sn[ii][k], this);
-                            }
-                        }
-                        work++;
-                        if (work == values.size()) {
-                            move = true;
-                        }
-                    } else {
-                        for (int k = 0; k < works[ii].length; k++) {
-                            jobNodes[ii][k].instantiateTo(jn[ii][k], this);
-                            jobStarts[ii][k].instantiateTo(sn[ii][k], this);
-                        }
-                    }
-                }
-                if (move) {
-                    data = (data + 1) % nb_data;
-                    work = 0;
-                }
-            }
-
-            @Override
-            public void loadFromSolution(Solution solution) {
-
-            }
-
-            @Override
-            public void restrictLess() {
-            }
-        };
-    }
-
-    private static INeighbor getNeighbor3(int nb_data, int[][] works, int[] starting_times, IntVar[][] jobNodes, IntVar[][] jobStarts, IntVar[][] jobEnds) {
-        return new INeighbor() {
-            int[][] jn;
-            int[][] sn;
-            int[] maxs;
-            int[] imaxs;
-            int node = 0;
-            final TIntObjectHashMap<TIntArrayList> mapping = new TIntObjectHashMap<>();
-            final ArraySort<?> sorter = new ArraySort<>(nb_data, false, true);
-
-
-            @Override
-            public void recordSolution() {
-                jn = new int[nb_data][];
-                sn = new int[nb_data][];
-                maxs = new int[nb_data];
-                imaxs = new int[nb_data];
-                mapping.clear();
-                for (int i = 0; i < nb_data; i++) {
-                    jn[i] = new int[works[i].length];
-                    sn[i] = new int[works[i].length];
-                    for (int k = 0; k < works[i].length; k++) {
-                        jn[i][k] = jobNodes[i][k].getValue();
-                        TIntArrayList list = mapping.get(jn[i][k]);
-                        if (list == null) {
-                            list = new TIntArrayList();
-                            mapping.put(jn[i][k], list);
-                        }
-                        if (!list.contains(i)) {
-                            list.add(i);
-                        }
-                        sn[i][k] = jobStarts[i][k].getValue();
-                    }
-                    final int ii = i;
-                    maxs[i] = Arrays.stream(jobEnds[i]).mapToInt(v -> v.getValue() - starting_times[ii]).max().getAsInt();
-                    imaxs[i] = i;
-                }
-                sorter.sort(imaxs, nb_data, (i, j) -> maxs[j] - maxs[i]);
-                node = 0;
-            }
-
-            @Override
-            public void fixSomeVariables() throws ContradictionException {
-                TIntArrayList datas = mapping.get(mapping.keys()[node]);
-                for (int i = 0; i < nb_data; i++) {
-                    if (datas.contains(i)) {
-                        for (int k = 0; k < works[i].length; k++) {
-                            jobNodes[i][k].removeValue(jn[i][k], this);
-                        }
-                    } else {
-                        for (int k = 0; k < works[i].length; k++) {
-                            jobNodes[i][k].instantiateTo(jn[i][k], this);
-                            //jobStarts[i][k].instantiateTo(sn[i][k], this);
-                        }
-                    }
-                }
-                node = (node + 1) % mapping.keys().length;
-            }
-
-            @Override
-            public void loadFromSolution(Solution solution) {
-
-            }
-
-            @Override
-            public void restrictLess() {
-            }
-        };
-    }
-
-    private static INeighbor getNeighbor1bis(int nb_data, int[][] works, int[] starting_times, IntVar[][] jobNodes, IntVar[][] jobStarts, IntVar[][] jobEnds) {
-        return new INeighbor() {
-            int[][] jn;
-            int[][] sn;
+            int[][] rc;
+            int[][] rs;
             int[] maxs;
             int[] imaxs;
             int lim = 0;
             final ArraySort<?> sorter = new ArraySort<>(nb_data, false, true);
 
-
             @Override
             public void recordSolution() {
-                jn = new int[nb_data][];
-                sn = new int[nb_data][];
+                rc = new int[nb_data][nb_nodes];
+                rs = new int[nb_data][nb_nodes];
                 maxs = new int[nb_data];
                 imaxs = new int[nb_data];
                 for (int i = 0; i < nb_data; i++) {
-                    jn[i] = new int[works[i].length];
-                    sn[i] = new int[works[i].length];
-                    for (int k = 0; k < works[i].length; k++) {
-                        jn[i][k] = jobNodes[i][k].getValue();
-                        sn[i][k] = jobStarts[i][k].getValue();
+                    int worst = starting_times[i];
+                    for (int j = 0; j < nb_nodes; j++) {
+                        rc[i][j] = count[i][j].getValue();
+                        rs[i][j] = blockTasks[i][j].getStart().getValue();
+                        worst = Math.max(worst, blockTasks[i][j].getEnd().getValue());
                     }
-                    final int ii = i;
-                    maxs[i] = Arrays.stream(jobEnds[i]).mapToInt(v -> v.getValue() - starting_times[ii]).max().getAsInt();
+                    maxs[i] = worst - starting_times[i];
                     imaxs[i] = i;
                 }
-                sorter.sort(imaxs, nb_data, (i, j) -> maxs[j] - maxs[i]);
+                sorter.sort(imaxs, nb_data, (a, b) -> maxs[b] - maxs[a]);
                 lim = 0;
             }
 
             @Override
             public void fixSomeVariables() throws ContradictionException {
-                //System.out.printf("1bis : %d\n", lim);
                 for (int i = 0; i < nb_data; i++) {
                     int ii = imaxs[i];
-                    for (int k = 0; k < works[ii].length; k++) {
-                        if (i != lim) {
-                            jobNodes[ii][k].instantiateTo(jn[ii][k], this);
-                            //jobStarts[ii][k].instantiateTo(sn[ii][k], this);
+                    if (i == lim) {
+                        // leave data ii free to be re-placed, but forbid
+                        // repeating its previous dominant node exactly
+                        int jStar = 0;
+                        for (int j = 1; j < nb_nodes; j++) if (rc[ii][j] > rc[ii][jStar]) jStar = j;
+                        if (rc[ii][jStar] > 0) count[ii][jStar].removeValue(rc[ii][jStar], this);
+                    } else {
+                        for (int j = 0; j < nb_nodes; j++) {
+                            count[ii][j].instantiateTo(rc[ii][j], this);
+                            blockTasks[ii][j].getStart().instantiateTo(rs[ii][j], this);
                         }
                     }
                 }
@@ -1102,7 +877,6 @@ SchedulingWithDiffN_V2 {
 
             @Override
             public void loadFromSolution(Solution solution) {
-
             }
 
             @Override
@@ -1112,150 +886,115 @@ SchedulingWithDiffN_V2 {
         };
     }
 
-    private static INeighbor getNeighbor2bis(int nb_data, int[][] works, int[] starting_times, IntVar[][] jobNodes, IntVar[][] jobStarts, IntVar[][] jobEnds) {
+    private static INeighbor getNeighbor2(int nb_data, int nb_nodes, int[] starting_times, IntVar[][] count, Task[][] blockTasks) {
+        // Originally swept, per data, each previously-used node in turn --
+        // that finer sweep has no analog once count[i][j] is already the
+        // finest per-(data,node) unit. Rather than duplicate getNeighbor1
+        // (same "free one data" window, same worst-first order -- wasted
+        // weight in the SequenceNeighborhood), this targets the
+        // best-performing data first instead of the worst: occasionally
+        // perturbing an already-good placement can unlock a better global
+        // rearrangement that always chasing the worst offender misses.
         return new INeighbor() {
-            int[][] jn;
-            int[][] sn;
+            int[][] rc;
+            int[][] rs;
             int[] maxs;
             int[] imaxs;
-            int data = 0;
-            int work = 0;
-            final TIntObjectHashMap<TIntArrayList> mapping = new TIntObjectHashMap<>();
+            int lim = 0;
             final ArraySort<?> sorter = new ArraySort<>(nb_data, false, true);
-
 
             @Override
             public void recordSolution() {
-                jn = new int[nb_data][];
-                sn = new int[nb_data][];
+                rc = new int[nb_data][nb_nodes];
+                rs = new int[nb_data][nb_nodes];
                 maxs = new int[nb_data];
                 imaxs = new int[nb_data];
-                mapping.clear();
                 for (int i = 0; i < nb_data; i++) {
-                    jn[i] = new int[works[i].length];
-                    sn[i] = new int[works[i].length];
-                    for (int k = 0; k < works[i].length; k++) {
-                        jn[i][k] = jobNodes[i][k].getValue();
-                        TIntArrayList list = mapping.get(i);
-                        if (list == null) {
-                            list = new TIntArrayList();
-                            mapping.put(i, list);
-                        }
-                        if (!list.contains(jn[i][k])) {
-                            list.add(jn[i][k]);
-                        }
-                        sn[i][k] = jobStarts[i][k].getValue();
+                    int worst = starting_times[i];
+                    for (int j = 0; j < nb_nodes; j++) {
+                        rc[i][j] = count[i][j].getValue();
+                        rs[i][j] = blockTasks[i][j].getStart().getValue();
+                        worst = Math.max(worst, blockTasks[i][j].getEnd().getValue());
                     }
-                    final int ii = i;
-                    maxs[i] = Arrays.stream(jobEnds[i]).mapToInt(v -> v.getValue() - starting_times[ii]).max().getAsInt();
+                    maxs[i] = worst - starting_times[i];
                     imaxs[i] = i;
                 }
-                sorter.sort(imaxs, nb_data, (i, j) -> maxs[j] - maxs[i]);
-                data = 0;
-                work = 0;
+                sorter.sort(imaxs, nb_data, (a, b) -> maxs[a] - maxs[b]); // ascending: best first
+                lim = 0;
             }
 
             @Override
             public void fixSomeVariables() throws ContradictionException {
-                //System.out.printf("2bis : %d - %d\n", imaxs[data], work);
-                boolean move = false;
                 for (int i = 0; i < nb_data; i++) {
                     int ii = imaxs[i];
-                    TIntArrayList values = mapping.get(ii);
-                    if (i == data) {
-                        for (int k = 0; k < works[ii].length; k++) {
-                            if (jn[ii][k] != values.get(work)) {
-                                jobNodes[ii][k].instantiateTo(jn[ii][k], this);
-                                //jobStarts[ii][k].instantiateTo(sn[ii][k], this);
-                            }
-                        }
-                        work++;
-                        if (work == values.size()) {
-                            move = true;
-                        }
+                    if (i == lim) {
+                        int jStar = 0;
+                        for (int j = 1; j < nb_nodes; j++) if (rc[ii][j] > rc[ii][jStar]) jStar = j;
+                        if (rc[ii][jStar] > 0) count[ii][jStar].removeValue(rc[ii][jStar], this);
                     } else {
-                        for (int k = 0; k < works[ii].length; k++) {
-                            jobNodes[ii][k].instantiateTo(jn[ii][k], this);
-                            //jobStarts[ii][k].instantiateTo(sn[ii][k], this);
+                        for (int j = 0; j < nb_nodes; j++) {
+                            count[ii][j].instantiateTo(rc[ii][j], this);
+                            blockTasks[ii][j].getStart().instantiateTo(rs[ii][j], this);
                         }
                     }
-                }
-                if (move) {
-                    data = (data + 1) % nb_data;
-                    work = 0;
                 }
             }
 
             @Override
             public void loadFromSolution(Solution solution) {
-
             }
 
             @Override
             public void restrictLess() {
+                lim = (lim + 1) % nb_data;
             }
         };
     }
 
-    private static INeighbor getNeighbor3bis(int nb_data, int[][] works, int[] starting_times, IntVar[][] jobNodes, IntVar[][] jobStarts, IntVar[][] jobEnds) {
+    private static INeighbor getNeighbor3(int nb_data, int nb_nodes, int[] starting_times, IntVar[][] count, Task[][] blockTasks) {
         return new INeighbor() {
-            int[][] jn;
-            int[][] sn;
-            int[] maxs;
-            int[] imaxs;
+            int[][] rc;
+            int[][] rs;
+            List<Integer> usedNodes;
             int node = 0;
-            final TIntObjectHashMap<TIntArrayList> mapping = new TIntObjectHashMap<>();
-            final ArraySort<?> sorter = new ArraySort<>(nb_data, false, true);
-
 
             @Override
             public void recordSolution() {
-                jn = new int[nb_data][];
-                sn = new int[nb_data][];
-                maxs = new int[nb_data];
-                imaxs = new int[nb_data];
-                mapping.clear();
+                rc = new int[nb_data][nb_nodes];
+                rs = new int[nb_data][nb_nodes];
+                LinkedHashSet<Integer> nodes = new LinkedHashSet<>();
                 for (int i = 0; i < nb_data; i++) {
-                    jn[i] = new int[works[i].length];
-                    sn[i] = new int[works[i].length];
-                    for (int k = 0; k < works[i].length; k++) {
-                        jn[i][k] = jobNodes[i][k].getValue();
-                        TIntArrayList list = mapping.get(jn[i][k]);
-                        if (list == null) {
-                            list = new TIntArrayList();
-                            mapping.put(jn[i][k], list);
-                        }
-                        if (!list.contains(i)) {
-                            list.add(i);
-                        }
-                        sn[i][k] = jobStarts[i][k].getValue();
+                    for (int j = 0; j < nb_nodes; j++) {
+                        rc[i][j] = count[i][j].getValue();
+                        rs[i][j] = blockTasks[i][j].getStart().getValue();
+                        if (rc[i][j] > 0) nodes.add(j);
                     }
-                    final int ii = i;
-                    maxs[i] = Arrays.stream(jobEnds[i]).mapToInt(v -> v.getValue() - starting_times[ii]).max().getAsInt();
-                    imaxs[i] = i;
                 }
-                sorter.sort(imaxs, nb_data, (i, j) -> maxs[j] - maxs[i]);
+                usedNodes = new ArrayList<>(nodes);
                 node = 0;
             }
 
             @Override
             public void fixSomeVariables() throws ContradictionException {
-                //System.out.printf("3bis : %d\n", mapping.keys()[node]);
-                TIntArrayList datas = mapping.get(mapping.keys()[node]);
+                int jTarget = usedNodes.get(node);
                 for (int i = 0; i < nb_data; i++) {
-                    if (!datas.contains(i)) {
-                        for (int k = 0; k < works[i].length; k++) {
-                            jobNodes[i][k].instantiateTo(jn[i][k], this);
-                            //jobStarts[i][k].instantiateTo(sn[i][k], this);
+                    if (rc[i][jTarget] > 0) {
+                        // data i touches the targeted node: leave its whole
+                        // placement free, but forbid the exact previous count
+                        // on that node so the search has to actually change it
+                        count[i][jTarget].removeValue(rc[i][jTarget], this);
+                    } else {
+                        for (int j = 0; j < nb_nodes; j++) {
+                            count[i][j].instantiateTo(rc[i][j], this);
+                            blockTasks[i][j].getStart().instantiateTo(rs[i][j], this);
                         }
                     }
                 }
-                node = (node + 1) % mapping.keys().length;
+                node = (node + 1) % usedNodes.size();
             }
 
             @Override
             public void loadFromSolution(Solution solution) {
-
             }
 
             @Override
@@ -1264,71 +1003,206 @@ SchedulingWithDiffN_V2 {
         };
     }
 
-    private static INeighbor getNeighbor4bis(int nb_data, int[][] works, int[] starting_times, IntVar[][] jobNodes, IntVar[][] jobStarts, IntVar[][] jobEnds) {
+    private static INeighbor getNeighbor1bis(int nb_data, int nb_nodes, int[] starting_times, IntVar[][] count, Task[][] blockTasks) {
         return new INeighbor() {
-            int[][] jn;
-            int[][] sn;
+            int[][] rc;
+            int[][] rs;
             int[] maxs;
             int[] imaxs;
+            int lim = 0;
+            final ArraySort<?> sorter = new ArraySort<>(nb_data, false, true);
+
+            @Override
+            public void recordSolution() {
+                rc = new int[nb_data][nb_nodes];
+                rs = new int[nb_data][nb_nodes];
+                maxs = new int[nb_data];
+                imaxs = new int[nb_data];
+                for (int i = 0; i < nb_data; i++) {
+                    int worst = starting_times[i];
+                    for (int j = 0; j < nb_nodes; j++) {
+                        rc[i][j] = count[i][j].getValue();
+                        rs[i][j] = blockTasks[i][j].getStart().getValue();
+                        worst = Math.max(worst, blockTasks[i][j].getEnd().getValue());
+                    }
+                    maxs[i] = worst - starting_times[i];
+                    imaxs[i] = i;
+                }
+                sorter.sort(imaxs, nb_data, (a, b) -> maxs[b] - maxs[a]);
+                lim = 0;
+            }
+
+            @Override
+            public void fixSomeVariables() throws ContradictionException {
+                for (int i = 0; i < nb_data; i++) {
+                    int ii = imaxs[i];
+                    if (i != lim) {
+                        for (int j = 0; j < nb_nodes; j++) {
+                            count[ii][j].instantiateTo(rc[ii][j], this);
+                            blockTasks[ii][j].getStart().instantiateTo(rs[ii][j], this);
+                        }
+                    }
+                }
+            }
+
+            @Override
+            public void loadFromSolution(Solution solution) {
+            }
+
+            @Override
+            public void restrictLess() {
+                lim = (lim + 1) % nb_data;
+            }
+        };
+    }
+
+    private static INeighbor getNeighbor2bis(int nb_data, int nb_nodes, int[] starting_times, IntVar[][] count, Task[][] blockTasks) {
+        // Free-only counterpart of getNeighbor2 (best-performing data first).
+        return new INeighbor() {
+            int[][] rc;
+            int[][] rs;
+            int[] maxs;
+            int[] imaxs;
+            int lim = 0;
+            final ArraySort<?> sorter = new ArraySort<>(nb_data, false, true);
+
+            @Override
+            public void recordSolution() {
+                rc = new int[nb_data][nb_nodes];
+                rs = new int[nb_data][nb_nodes];
+                maxs = new int[nb_data];
+                imaxs = new int[nb_data];
+                for (int i = 0; i < nb_data; i++) {
+                    int worst = starting_times[i];
+                    for (int j = 0; j < nb_nodes; j++) {
+                        rc[i][j] = count[i][j].getValue();
+                        rs[i][j] = blockTasks[i][j].getStart().getValue();
+                        worst = Math.max(worst, blockTasks[i][j].getEnd().getValue());
+                    }
+                    maxs[i] = worst - starting_times[i];
+                    imaxs[i] = i;
+                }
+                sorter.sort(imaxs, nb_data, (a, b) -> maxs[a] - maxs[b]); // ascending: best first
+                lim = 0;
+            }
+
+            @Override
+            public void fixSomeVariables() throws ContradictionException {
+                for (int i = 0; i < nb_data; i++) {
+                    int ii = imaxs[i];
+                    if (i != lim) {
+                        for (int j = 0; j < nb_nodes; j++) {
+                            count[ii][j].instantiateTo(rc[ii][j], this);
+                            blockTasks[ii][j].getStart().instantiateTo(rs[ii][j], this);
+                        }
+                    }
+                }
+            }
+
+            @Override
+            public void loadFromSolution(Solution solution) {
+            }
+
+            @Override
+            public void restrictLess() {
+                lim = (lim + 1) % nb_data;
+            }
+        };
+    }
+
+    private static INeighbor getNeighbor3bis(int nb_data, int nb_nodes, int[] starting_times, IntVar[][] count, Task[][] blockTasks) {
+        return new INeighbor() {
+            int[][] rc;
+            int[][] rs;
+            List<Integer> usedNodes;
+            int node = 0;
+
+            @Override
+            public void recordSolution() {
+                rc = new int[nb_data][nb_nodes];
+                rs = new int[nb_data][nb_nodes];
+                LinkedHashSet<Integer> nodes = new LinkedHashSet<>();
+                for (int i = 0; i < nb_data; i++) {
+                    for (int j = 0; j < nb_nodes; j++) {
+                        rc[i][j] = count[i][j].getValue();
+                        rs[i][j] = blockTasks[i][j].getStart().getValue();
+                        if (rc[i][j] > 0) nodes.add(j);
+                    }
+                }
+                usedNodes = new ArrayList<>(nodes);
+                node = 0;
+            }
+
+            @Override
+            public void fixSomeVariables() throws ContradictionException {
+                int jTarget = usedNodes.get(node);
+                for (int i = 0; i < nb_data; i++) {
+                    if (rc[i][jTarget] == 0) {
+                        for (int j = 0; j < nb_nodes; j++) {
+                            count[i][j].instantiateTo(rc[i][j], this);
+                            blockTasks[i][j].getStart().instantiateTo(rs[i][j], this);
+                        }
+                    }
+                    // else: data i touches the targeted node -- leave it free
+                }
+                node = (node + 1) % usedNodes.size();
+            }
+
+            @Override
+            public void loadFromSolution(Solution solution) {
+            }
+
+            @Override
+            public void restrictLess() {
+            }
+        };
+    }
+
+    private static INeighbor getNeighbor4bis(int nb_data, int nb_nodes, int[] starting_times, IntVar[][] count, Task[][] blockTasks) {
+        return new INeighbor() {
+            int[][] rc;
+            int[][] rs;
+            List<Integer> usedNodes;
             int node1 = 0;
             int node2 = 0;
-            final TIntObjectHashMap<TIntArrayList> mapping = new TIntObjectHashMap<>();
-            final ArraySort<?> sorter = new ArraySort<>(nb_data, false, true);
-
 
             @Override
             public void recordSolution() {
-                jn = new int[nb_data][];
-                sn = new int[nb_data][];
-                maxs = new int[nb_data];
-                imaxs = new int[nb_data];
-                mapping.clear();
+                rc = new int[nb_data][nb_nodes];
+                rs = new int[nb_data][nb_nodes];
+                LinkedHashSet<Integer> nodes = new LinkedHashSet<>();
                 for (int i = 0; i < nb_data; i++) {
-                    jn[i] = new int[works[i].length];
-                    sn[i] = new int[works[i].length];
-                    for (int k = 0; k < works[i].length; k++) {
-                        jn[i][k] = jobNodes[i][k].getValue();
-                        TIntArrayList list = mapping.get(jn[i][k]);
-                        if (list == null) {
-                            list = new TIntArrayList();
-                            mapping.put(jn[i][k], list);
-                        }
-                        if (!list.contains(i)) {
-                            list.add(i);
-                        }
-                        sn[i][k] = jobStarts[i][k].getValue();
+                    for (int j = 0; j < nb_nodes; j++) {
+                        rc[i][j] = count[i][j].getValue();
+                        rs[i][j] = blockTasks[i][j].getStart().getValue();
+                        if (rc[i][j] > 0) nodes.add(j);
                     }
-                    final int ii = i;
-                    maxs[i] = Arrays.stream(jobEnds[i]).mapToInt(v -> v.getValue() - starting_times[ii]).max().getAsInt();
-                    imaxs[i] = i;
                 }
-                sorter.sort(imaxs, nb_data, (i, j) -> maxs[j] - maxs[i]);
+                usedNodes = new ArrayList<>(nodes);
                 node1 = 0;
                 node2 = 0;
             }
 
             @Override
             public void fixSomeVariables() throws ContradictionException {
-                //System.out.printf("3bis : %d\n", mapping.keys()[node]);
-                TIntArrayList datas1 = mapping.get(mapping.keys()[node1]);
-                TIntArrayList datas2 = mapping.get(mapping.keys()[node2]);
+                int j1 = usedNodes.get(node1);
+                int j2 = usedNodes.get(node2);
                 for (int i = 0; i < nb_data; i++) {
-                    if (!datas1.contains(i) && !datas2.contains(i)) {
-                        for (int k = 0; k < works[i].length; k++) {
-                            jobNodes[i][k].instantiateTo(jn[i][k], this);
-                            //jobStarts[i][k].instantiateTo(sn[i][k], this);
+                    if (rc[i][j1] == 0 && rc[i][j2] == 0) {
+                        for (int j = 0; j < nb_nodes; j++) {
+                            count[i][j].instantiateTo(rc[i][j], this);
+                            blockTasks[i][j].getStart().instantiateTo(rs[i][j], this);
                         }
                     }
                 }
-                node2 = (node2 + 1) % mapping.keys().length;
+                node2 = (node2 + 1) % usedNodes.size();
                 if (node2 == 0) {
-                    node1 = (node1 + 1) % mapping.keys().length;
+                    node1 = (node1 + 1) % usedNodes.size();
                 }
             }
 
             @Override
             public void loadFromSolution(Solution solution) {
-
             }
 
             @Override
